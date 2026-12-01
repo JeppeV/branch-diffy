@@ -1,6 +1,6 @@
 # Branch Diffy
 
-A VS Code sidebar for files changed between your checked-out branch and another branch, defaulting to `main`.
+A VS Code sidebar for PR review: see your checked-out branch's changes since its merge base with another branch, defaulting to `main`.
 
 ## Requirements
 
@@ -14,18 +14,18 @@ Supports local folders and remote extension hosts (WSL, SSH, and Dev Containers)
 1. Open a Git repository and select **Branch Diffy** in the left Activity Bar.
 2. Use the **Select Comparison Branch** (branch) button to choose a local or remote-tracking branch.
 3. The view has collapsible **Committed changes** and **Unstaged changes** sections. Files show native, theme-aware Git-style badges: **A** added, **M** modified, **D** deleted, **R** renamed, **C** copied, **T** type changed, **U** untracked, or **!** conflicted. The unstaged section is hidden when empty.
-4. Click a file to open it. Committed deletions open a read-only version from the comparison branch; unstaged deletions open the index (staged) version. Committed files missing from your working directory open the committed version instead; unexpectedly missing working files report an error.
-5. Hover a file and select **Open Diff**. In **Committed changes**, this compares the two committed versions. In **Unstaged changes**, it compares the index (including staged edits) against the live working file, including unsaved editor contents. New/untracked files have an empty left side; deleted files have an empty right side.
+4. Click a file to open it. Committed deletions open a read-only version from the merge base; unstaged deletions open the index (staged) version. Committed files missing from your working directory open the committed version instead; unexpectedly missing working files report an error.
+5. Hover a file and select **Open Diff**. In **Committed changes**, this compares the merge-base version with the committed `HEAD` version. In **Unstaged changes**, it compares the index (including staged edits) against the live working file, including unsaved editor contents. New/untracked files have an empty left side; deleted files have an empty right side.
 
 The view refreshes when Git reports repository changes, when it becomes visible, or when you select **Refresh**. Workspaces with multiple repositories also get a **Select Repository** button. The selected comparison branch is remembered separately for each repository in the workspace.
 
 ### Native editor markers
 
-Branch Diffy starts automatically after VS Code finishes starting, without needing to open its sidebar, and enables native, theme-aware gutter markers for the selected repository: green for added lines, blue for modified lines, and red for deleted lines. Click a marker to see VS Code's inline change preview. Renamed files compare against their original path on the comparison branch.
+Branch Diffy starts automatically after VS Code finishes starting, without needing to open its sidebar, and enables native, theme-aware gutter markers for the selected repository: green for added lines, blue for modified lines, and red for deleted lines. Click a marker to see VS Code's inline change preview. Renamed files compare against their original path at the merge base.
 
-Branch markers show changes from the selected branch to the **index**, mapped into the live editor. Unstaged and unsaved edits are incorporated into a synthetic, read-only branch baseline so the built-in Git provider can mark those edits normally. For example, a committed modification followed by an unstaged added line keeps a blue branch marker on the modification and Git's green marker on the addition. Local edits take precedence on overlapping lines; an independent branch edit sharing a local deletion's gutter anchor remains accessible through the inline preview's comparison dropdown. Staged changes remain part of the branch comparison. This does not modify files, commits, or the index.
+Branch markers show changes from the merge base to the **index**, mapped into the live editor. Unstaged and unsaved edits are incorporated into a synthetic, read-only merge-base baseline so the built-in Git provider can mark those edits normally. For example, a committed modification followed by an unstaged added line keeps a blue branch marker on the modification and Git's green marker on the addition. Local edits take precedence on overlapping lines; an independent branch edit sharing a local deletion's gutter anchor remains accessible through the inline preview's comparison dropdown. Staged changes remain part of the branch comparison. This does not modify files, commits, or the index.
 
-The branch marker's inline preview uses this **adjusted baseline**, not necessarily the exact comparison-branch contents. The **Committed changes** section and its **Open Diff** action remain committed-only and unadjusted; the separate **Unstaged changes** section shows local changes relative to the index. Entirely deleted files are still viewed through the sidebar or **Open Diff**, since they have no working-copy editor to mark. Very large or expensive text comparisons yield to native Git markers for that file; binary baselines remain byte-preserving.
+The branch marker's inline preview uses this **adjusted baseline**, not necessarily the exact merge-base contents. The **Committed changes** section and its **Open Diff** action remain committed-only and unadjusted; the separate **Unstaged changes** section shows local changes relative to the index. Entirely deleted files are still viewed through the sidebar or **Open Diff**, since they have no working-copy editor to mark. Very large or expensive text comparisons yield to native Git markers for that file; binary baselines remain byte-preserving.
 
 The status bar shows **Branch Diffy: On** with an open eye or **Branch Diffy: Off** with a crossed-out eye. Click it to toggle markers, even when the Branch Diffy sidebar is closed. The view-title button uses the same eye icons; hover either control to see the current state and what clicking will do. The Command Palette likewise shows **Branch Diffy: Disable Branch Markers (Currently On)** or **Branch Diffy: Enable Branch Markers (Currently Off)**. Markers are on by default; the toggle is remembered for this workspace. Switching branches or repositories updates the baseline automatically. The `branchDiffy.toggleMarkers` command remains available for custom keybindings.
 
@@ -35,13 +35,13 @@ Native integration adds a separate **Branch Diffy (branch-name)** provider in So
 
 ### What is compared?
 
-The **Committed changes** section compares the comparison branch's committed tree to `HEAD` (`git diff <comparison-branch> HEAD`), not the merge base. Changes exclusive to either branch therefore appear. Uncommitted and staged changes to tracked files are **not** included in that section or its **Open Diff** action. Clicking an existing file opens your working copy, which can include local edits.
+The **Committed changes** section compares the merge base (common ancestor) of the selected comparison branch and `HEAD` to `HEAD`, equivalent to `git diff <comparison-branch>...HEAD`. Like a pull request, it shows only your branch's changes since that common ancestor; changes made only on the comparison branch do not appear. For example, if `main` advances after you branch off, those new `main` changes are excluded. Uncommitted and staged changes to tracked files are **not** included in that section or its **Open Diff** action. Clicking an existing file opens your working copy, which can include local edits.
 
 The **Unstaged changes** section works like Source Control's **Changes** list: saved modifications and deletions of tracked files, untracked files, and further edits to files that already have staged changes. Staged-only changes are excluded. Staging all changes to a file removes it from this section; editing it again brings it back. The list reflects saved on-disk changes, but an open diff also follows unsaved editor contents. Unresolved conflicts are shown with **!** and use the merge's “ours” version as their diff baseline.
 
 Untracked files respect `.gitignore`, repository-local excludes, and global Git ignore rules. The unstaged section excludes files belonging to nested repositories and is independent of the marker toggle. A file can appear in both sections with different comparisons; these are distinct entries. The view badge counts entries across both sections. No staging, unstaging, or discard actions are provided: the extension keeps Git operations read-only.
 
-Remote branches use already-fetched local references; the extension never fetches, checks out branches, or changes your repository. If `main` does not exist, use the branch picker. Detached HEAD, binary files, filenames containing spaces, and Git worktrees are supported.
+Remote branches use already-fetched local references; the extension never fetches, checks out branches, or changes your repository. If `main` does not exist, use the branch picker. If no merge base is available (unrelated histories or a shallow clone missing the common ancestor), the view reports an error instead of comparing branch tips. Detached HEAD, binary files, filenames containing spaces, and Git worktrees are supported.
 
 ### Settings
 

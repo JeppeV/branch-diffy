@@ -29,7 +29,7 @@ class ChangeItem extends vscode.TreeItem {
     this.iconPath = vscode.ThemeIcon.File;
     this.description = path.posix.dirname(change.path) === '.' ? '' : path.posix.dirname(change.path);
     const name = statusInfo[change.status].label;
-    const comparison = section === 'unstaged' ? 'Index → Working tree (unstaged)' : `${baseName} → ${headName}`;
+    const comparison = section === 'unstaged' ? 'Index → Working tree (unstaged)' : `${baseName} (merge base) → ${headName}`;
     this.tooltip = `${change.path}\n${name}${change.originalPath ? ` from ${change.originalPath}` : ''}\n${comparison}`;
     this.accessibilityInformation = { label: `${change.path}, ${name}` };
     this.command = { command: 'branchDiffy.openFile', title: 'Open File', arguments: [this] };
@@ -204,7 +204,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     this.explorerDecorations.prepare(repository.rootUri, baseName);
     const head = repository.state.HEAD;
     const headName = head?.name ?? head?.commit?.slice(0, 8) ?? 'HEAD';
-    this.view.description = `${baseName} → ${headName}`;
+    this.view.description = `${baseName} (merge base) → ${headName}`;
     this.view.message = this.api.repositories.length > 1 ? path.basename(repository.rootUri.fsPath) : undefined;
     try {
       const [comparison, unstagedChanges] = await Promise.all([
@@ -242,7 +242,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       };
       this.setItems([
         new SectionItem(repository.rootUri, 'committed', committedItems.length, committedItems.length ? committedItems
-          : [new MessageItem(`No committed differences between ${baseName} and ${headName}.`)]),
+          : [new MessageItem(`No committed differences between the merge base with ${baseName} and ${headName}.`)]),
         ...(unstagedItems.length ? [new SectionItem(repository.rootUri, 'unstaged', unstagedItems.length, unstagedItems)] : []),
       ]);
     } catch (error) {
@@ -300,7 +300,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       }));
       const selected = await vscode.window.showQuickPick(choices, {
         title: 'Branch Diffy: Select Comparison Branch',
-        placeHolder: 'Compare the checked-out branch against…',
+        placeHolder: 'Compare the checked-out branch from its merge base with…',
         matchOnDescription: true,
       });
       if (selected && !this.disposed) {
@@ -380,7 +380,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       const left = snapshotUri(item.root, item.baseCommit, item.change.originalPath ?? item.change.path, item.change.status === 'A');
       const right = snapshotUri(item.root, item.headCommit, item.change.path, item.change.status === 'D');
       await vscode.commands.executeCommand('vscode.diff', left, right,
-        `${item.change.path} (${item.baseName} ↔ ${item.headName})`, { preview: true });
+        `${item.change.path} (${item.baseName} (merge base) ↔ ${item.headName})`, { preview: true });
     } catch (error) {
       this.showError(error);
     }

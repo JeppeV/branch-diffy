@@ -119,7 +119,7 @@ export class BranchMarkers implements vscode.Disposable {
     if (type === undefined && await this.git.isIgnored(baseline.root.fsPath, filePath)) {
       return undefined;
     }
-    // A file absent on both branch tips can still have new, uncommitted content.
+    // A file absent at the merge base can still have new, uncommitted content.
     return markerSnapshotUri(baseline.root, baseline.baseCommit, originalPath, filePath, type === undefined);
   }
 

@@ -83,7 +83,7 @@ export class BranchFileDecorations implements vscode.FileDecorationProvider, vsc
     return {
       badge: status,
       color: new vscode.ThemeColor(info.color),
-      tooltip: `${info.label} between the comparison branch and HEAD`,
+      tooltip: `${info.label} between the merge base with the comparison branch and HEAD`,
       propagate: status !== 'D',
     };
   }

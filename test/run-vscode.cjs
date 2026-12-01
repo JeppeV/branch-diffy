@@ -33,7 +33,11 @@ async function main() {
       repo.write(`${folder}/deleted.txt`, 'deleted\n');
     }
     const base = repo.commit('base');
-    repo.git('checkout', '-b', 'feature');
+    repo.git('branch', 'feature');
+    repo.write('modified.txt', 'main-only first\nmain version\nunchanged third\nunchanged fourth\n');
+    repo.write('only-on-main.txt', 'not part of the PR\n');
+    repo.commit('main advances independently');
+    repo.git('checkout', 'feature');
     repo.write('modified.txt', 'unchanged first\nafter\nunchanged third\nunchanged fourth\n');
     repo.write('added.txt', 'added\n');
     repo.write('z-added-no-eol.txt', 'added');

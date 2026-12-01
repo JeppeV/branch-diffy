@@ -234,20 +234,67 @@ test('lists untracked files in linked worktrees without leaking files from the m
   assert.deepEqual(await client.unstagedChanges(worktree), [{ status: 'U', path: 'worktree-only.txt' }]);
 });
 
-test('compares branch tips rather than using a merge base', async (t) => {
+test('compares from the merge base, excluding changes exclusive to the comparison branch', async (t) => {
+  const repo = fixture(t);
+  repo.write('shared.txt', 'base\n');
+  const base = repo.commit('base');
+  repo.git('branch', 'feature');
+  repo.write('shared.txt', 'main version\n');
+  repo.write('only-on-main.txt', 'main\n');
+  const main = repo.commit('main advances');
+  repo.git('checkout', 'feature');
+  repo.write('shared.txt', 'feature version\n');
+  repo.write('only-on-feature.txt', 'feature\n');
+  const head = repo.commit('feature advances');
+  repo.git('update-ref', 'refs/remotes/origin/main', main);
+  for (const reference of ['main', 'refs/remotes/origin/main']) {
+    const result = await client.compare(repo.root, reference);
+    assert.equal(result.baseCommit, base);
+    assert.equal(result.headCommit, head);
+    assert.deepEqual(result.changes, [
+      { status: 'A', path: 'only-on-feature.txt' },
+      { status: 'M', path: 'shared.txt' },
+    ]);
+    assert.equal((await client.readFile(repo.root, result.baseCommit, 'shared.txt')).toString(), 'base\n');
+  }
+});
+
+test('shows no committed changes when HEAD is behind the comparison branch', async (t) => {
+  const repo = fixture(t);
+  repo.write('shared.txt', 'base\n');
+  const base = repo.commit('base');
+  repo.git('branch', 'feature');
+  repo.write('shared.txt', 'main advances\n');
+  repo.commit('main advances');
+  repo.git('checkout', 'feature');
+  assert.deepEqual(await client.compare(repo.root, 'main'), { baseCommit: base, headCommit: base, changes: [] });
+});
+
+test('advances the merge base after merging the comparison branch into HEAD', async (t) => {
   const repo = fixture(t);
   repo.write('shared.txt', 'base\n');
   repo.commit('base');
   repo.git('branch', 'feature');
   repo.write('only-on-main.txt', 'main\n');
-  repo.commit('main advances');
+  const main = repo.commit('main advances');
   repo.git('checkout', 'feature');
   repo.write('only-on-feature.txt', 'feature\n');
   repo.commit('feature advances');
-  assert.deepEqual((await client.compare(repo.root, 'main')).changes, [
-    { status: 'A', path: 'only-on-feature.txt' },
-    { status: 'D', path: 'only-on-main.txt' },
-  ]);
+  repo.git('merge', '--no-edit', 'main');
+  const result = await client.compare(repo.root, 'main');
+  assert.equal(result.baseCommit, main);
+  assert.equal(result.headCommit, repo.git('rev-parse', 'HEAD'));
+  assert.deepEqual(result.changes, [{ status: 'A', path: 'only-on-feature.txt' }]);
+});
+
+test('reports missing common history instead of falling back to comparing branch tips', async (t) => {
+  const repo = fixture(t);
+  repo.write('shared.txt', 'base\n');
+  repo.commit('base');
+  repo.git('checkout', '--orphan', 'unrelated');
+  repo.write('shared.txt', 'unrelated\n');
+  repo.commit('unrelated root');
+  await assert.rejects(client.compare(repo.root, 'main'), /No merge base.*unrelated.*shallow/);
 });
 
 test('lists local and remote branches, excluding symbolic remote HEAD', async (t) => {

@@ -229,7 +229,7 @@ test('shows native-style status decorations scoped to the branch view', async (t
   repo.commit('feature');
   const h = await harness(t, [repository(repo)]);
 
-  assert.equal(h.view.description, 'main → feature');
+  assert.equal(h.view.description, 'main (merge base) → feature');
   assert.equal(h.view.badge.value, 3);
   assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (3)']);
   assert.equal(h.sections()[0].collapsibleState, 2);
@@ -277,13 +277,63 @@ test('opens working files, deleted snapshots, and committed diffs including empt
     await h.run('openDiff', files[status]);
     const [command, left, right, title] = h.calls.at(-1);
     assert.equal(command, 'vscode.diff');
-    assert.match(title, /main ↔ feature/);
+    assert.match(title, /main \(merge base\) ↔ feature/);
     assert.equal(JSON.parse(left.query).commit, base);
     assert.equal(JSON.parse(right.query).commit, head);
     const oldContent = Buffer.from(await snapshots.provider.readFile(left)).toString();
     const newContent = Buffer.from(await snapshots.provider.readFile(right)).toString();
     assert.equal(oldContent, status === 'A' ? '' : status === 'M' ? 'before\n' : 'deleted\n');
     assert.equal(newContent, status === 'D' ? '' : status === 'M' ? 'after\n' : 'new\n');
+  }
+  assert.deepEqual(h.errors, []);
+});
+
+test('uses the merge base for committed rows, diffs, deleted files, renames, and markers', async (t) => {
+  const repo = fixture(t);
+  repo.write('modified.txt', 'base\n');
+  repo.write('unchanged.txt', 'base unchanged\n');
+  repo.write('deleted.txt', 'base deleted\n');
+  repo.write('old.txt', 'stable content for rename detection\n');
+  const base = repo.commit('base');
+  repo.git('branch', 'feature');
+  repo.write('modified.txt', 'main\n');
+  repo.write('unchanged.txt', 'main only edit\n');
+  repo.write('deleted.txt', 'main deleted version\n');
+  repo.write('only-on-main.txt', 'main only addition\n');
+  repo.commit('main advances');
+  repo.git('checkout', 'feature');
+  repo.write('modified.txt', 'feature\n');
+  repo.git('rm', 'deleted.txt');
+  repo.git('mv', 'old.txt', 'renamed.txt');
+  const head = repo.commit('feature advances');
+  const h = await harness(t, [repository(repo)]);
+  const snapshots = h.providers.get('branch-diffy-snapshot').provider;
+
+  assert.deepEqual(h.items().map((item) => [item.change.path, item.change.status]), [
+    ['deleted.txt', 'D'], ['modified.txt', 'M'], ['renamed.txt', 'R'],
+  ]);
+  assert.equal(h.view.badge.value, 3);
+  assert.equal(explorerDecoration(h, repo, 'unchanged.txt'), undefined);
+  assert.equal(explorerDecoration(h, repo, 'only-on-main.txt'), undefined);
+  for (const item of h.items()) {
+    assert.match(item.tooltip, /main \(merge base\) → feature/);
+    await h.run('openDiff', item);
+    const [command, left, right] = h.calls.at(-1);
+    assert.equal(command, 'vscode.diff');
+    assert.equal(JSON.parse(left.query).commit, base);
+    assert.equal(JSON.parse(right.query).commit, head);
+    assert.equal(JSON.parse(left.query).path, item.change.originalPath ?? item.change.path);
+    assert.equal(Buffer.from(await snapshots.readFile(left)).toString(), item.change.status === 'D'
+      ? 'base deleted\n' : item.change.status === 'R' ? 'stable content for rename detection\n' : 'base\n');
+  }
+  await h.run('openFile', h.items()[0]);
+  assert.equal(Buffer.from(await snapshots.readFile(h.calls.at(-1)[1])).toString(), 'base deleted\n');
+  for (const [file, expected] of [
+    ['modified.txt', 'base\n'], ['unchanged.txt', 'base unchanged\n'], ['renamed.txt', 'stable content for rename detection\n'],
+  ]) {
+    const uri = await original(h, repo, file);
+    assert.equal(JSON.parse(uri.query).commit, base);
+    assert.equal(Buffer.from(await snapshots.readFile(uri)).toString(), expected);
   }
   assert.deepEqual(h.errors, []);
 });
@@ -564,7 +614,7 @@ test('offers a branch picker when the default branch is missing and remembers th
   h.select((choices) => choices.find((choice) => choice.branch.name === 'main'));
   await h.run('selectBranch');
   assert.equal(h.state.get(`baseBranch:${Uri.file(repo.root).toString()}`), 'refs/heads/main');
-  assert.equal(h.view.description, 'main → feature');
+  assert.equal(h.view.description, 'main (merge base) → feature');
   assert.match(h.items()[0].label, /No committed differences/);
   assert.deepEqual(h.errors, []);
 });
@@ -1286,7 +1336,29 @@ test('explicit on/off actions keep the visible state synchronized and are idempo
   assert.ok(h.marker());
 });
 
-test('refreshes markers when the comparison ref advances even if its name stays the same', async (t) => {
+test('keeps the marker provider when the comparison ref advances without changing the merge base', async (t) => {
+  const repo = fixture(t);
+  repo.write('file.txt', 'base\n');
+  const base = repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('file.txt', 'feature\n');
+  repo.commit('feature');
+  const tracked = repository(repo);
+  const h = await harness(t, [tracked]);
+  const marker = h.marker();
+  repo.git('checkout', 'main');
+  repo.write('file.txt', 'main\n');
+  repo.write('only-on-main.txt', 'main\n');
+  repo.commit('main advances');
+  repo.git('checkout', 'feature');
+  await nextRefresh(h, () => tracked.changed.fire());
+  assert.equal(h.marker(), marker);
+  assert.equal(marker.disposed, false);
+  assert.equal(JSON.parse((await original(h, repo, 'file.txt')).query).commit, base);
+  assert.deepEqual(h.items().map((item) => item.change.path), ['file.txt']);
+});
+
+test('refreshes markers when the merge base advances even if the comparison name stays the same', async (t) => {
   const repo = fixture(t);
   repo.write('file.txt', 'base\n');
   repo.commit('base');
@@ -1301,6 +1373,26 @@ test('refreshes markers when the comparison ref advances even if its name stays 
   assert.notEqual(h.marker(), marker);
   assert.equal(JSON.parse((await original(h, repo, 'file.txt')).query).commit, head);
   assert.equal(await marker.quickDiffProvider.provideOriginalResource(Uri.file(path.join(repo.root, 'file.txt')), { isCancellationRequested: false }), undefined);
+});
+
+test('reports unavailable merge bases and clears markers instead of showing tip-to-tip changes', async (t) => {
+  const repo = fixture(t);
+  repo.write('file.txt', 'base\n');
+  repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('file.txt', 'feature\n');
+  repo.commit('feature');
+  const h = await harness(t, [repository(repo)]);
+  const marker = h.marker();
+  repo.git('checkout', '--orphan', 'unrelated');
+  repo.write('file.txt', 'unrelated\n');
+  repo.commit('unrelated root');
+  await h.run('refresh');
+  assert.match(h.items()[0].label, /No merge base.*unrelated.*shallow/);
+  assert.equal(h.view.badge, undefined);
+  assert.equal(marker.disposed, true);
+  assert.equal(h.marker(), undefined);
+  assert.equal(explorerDecoration(h, repo, 'file.txt'), undefined);
 });
 
 test('removes stale markers when a comparison branch disappears and recovers after selection', async (t) => {

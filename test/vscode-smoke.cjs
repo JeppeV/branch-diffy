@@ -94,6 +94,9 @@ async function run() {
     [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Committed changes'))
       && [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('added.txt'))
   `), 'The committed file tree finishes rendering before selection');
+  assert.equal(await workbench(`
+    [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('only-on-main.txt'))
+  `), false, 'The PR-style sidebar excludes files added only on main after the merge base');
   await selectRow(1, vscode.Uri.joinPath(root, 'added.txt'), 'Selecting the first changed file opens the working copy');
   assert.equal(vscode.window.activeTextEditor.document.getText(), 'added\n');
   await selectRow(2, deleted, 'Selecting a deleted file opens its historical snapshot');

@@ -1,7 +1,7 @@
 {
   "name": "branch-diffy",
   "displayName": "Branch Diffy",
-  "description": "Compare Git branches with a changed-files sidebar, native gutter markers, and separate unstaged changes.",
+  "description": "Review PR-style Git changes from the merge base with a changed-files sidebar, native gutter markers, and separate unstaged changes.",
   "version": "0.1.0",
   "publisher": "JeppeVinberg",
   "license": "MIT",
@@ -67,7 +67,7 @@
           "default": "main",
           "minLength": 1,
           "scope": "resource",
-          "description": "Initial comparison branch for each repository. The branch picker remembers subsequent selections per workspace and repository."
+          "description": "Initial comparison branch for each repository. Changes are compared from its merge base with HEAD, like a pull request. The branch picker remembers subsequent selections per workspace and repository."
         }
       }
     }

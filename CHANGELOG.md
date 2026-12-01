@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Use PR-style merge-base comparisons for committed changes, diffs, and branch markers, excluding changes made only on the comparison branch.
+
 ## 0.1.0
 
 Initial release.

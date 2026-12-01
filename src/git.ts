@@ -21,6 +21,7 @@ export interface Branch {
 }
 
 export interface Comparison {
+  /** Common ancestor of the selected comparison branch and HEAD. */
   readonly baseCommit: string;
   readonly headCommit: string;
   readonly changes: readonly Change[];
@@ -141,11 +142,20 @@ export class Git {
   }
 
   async compare(root: string, base: string): Promise<Comparison> {
-    const [baseCommit, headCommit] = await Promise.all([
+    const [baseTip, headCommit] = await Promise.all([
       this.resolveCommit(root, base),
       this.resolveCommit(root, 'HEAD'),
     ]);
-    // Compare the two committed trees, not the index or working directory.
+    let baseCommit: string;
+    try {
+      baseCommit = (await this.run(root, ['merge-base', baseTip, headCommit])).toString('utf8').trim();
+    } catch (error) {
+      if (error instanceof GitCommandError && error.exitCode === 1 && !error.stderr) {
+        throw new Error(`No merge base found between "${base}" and HEAD. The histories may be unrelated or the clone may be shallow.`);
+      }
+      throw error;
+    }
+    // PR-style comparison of pinned committed trees, never the index or working directory.
     const output = await this.run(root, [
       'diff', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none',
       '--name-status', '-z', '--find-renames', baseCommit, headCommit, '--',
