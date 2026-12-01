@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Add workspace-persisted include/exclude glob filters for both changed-file sections, with Search-style patterns such as `*.md` and comma-separated lists.
 - Use PR-style merge-base comparisons for committed changes, diffs, and branch markers, excluding changes made only on the comparison branch.
 
 ## 0.1.0

@@ -84,6 +84,7 @@ async function harness(t, repositories = [], options = {}) {
   let view;
   const decorationProviders = [];
   let pick = () => undefined;
+  let input = () => undefined;
   const vscode = {
     Disposable, EventEmitter, Uri,
     TreeItem: class { constructor(label, state) { this.label = label; this.collapsibleState = state; } },
@@ -140,6 +141,7 @@ async function harness(t, repositories = [], options = {}) {
         return new Disposable(() => decorationProviders.splice(decorationProviders.indexOf(provider), 1));
       },
       showQuickPick: async (choices) => pick(choices),
+      showInputBox: async (settings) => input(settings),
       showInformationMessage: async (message) => calls.push(['information', message]),
       showErrorMessage: async (message) => errors.push(message),
     },
@@ -185,6 +187,7 @@ async function harness(t, repositories = [], options = {}) {
     textDocuments, textChanged, textOpened, textClosed,
     marker: () => sourceControls.findLast((control) => !control.disposed),
     select: (fn) => { pick = fn; },
+    input: (fn) => { input = fn; },
     sections: () => view.provider.getChildren(),
     children: (item) => view.provider.getChildren(item),
     items: () => view.provider.getChildren().flatMap((item) => {
@@ -245,6 +248,167 @@ test('shows native-style status decorations scoped to the branch view', async (t
     assert.match(decoration.color.id, /^gitDecoration\./);
   }
   assert.equal(h.decorations.provideFileDecoration(Uri.file(path.join(repo.root, 'modified.txt'))), undefined);
+});
+
+test('filters both sections by glob without changing branch markers or Explorer decorations', async (t) => {
+  const repo = fixture(t);
+  repo.write('README.md', 'before\n');
+  repo.write('docs/nested.md', 'before\n');
+  repo.write('src/main.ts', 'before\n');
+  repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('README.md', 'after\n');
+  repo.write('docs/nested.md', 'after\n');
+  repo.write('src/main.ts', 'after\n');
+  repo.commit('feature');
+  repo.write('README.md', 'local edit\n');
+  repo.write('docs/local.md', 'untracked\n');
+  repo.write('src/local.ts', 'untracked\n');
+  const h = await harness(t, [repository(repo)]);
+  const marker = h.marker();
+  const { Git } = require('../dist/git');
+  const compare = t.mock.method(Git.prototype, 'compare');
+  h.select((choices) => {
+    assert.equal(choices[0].description, 'All files');
+    assert.equal(choices[1].description, 'None');
+    return choices.find((choice) => choice.filter === 'exclude');
+  });
+  h.input((settings) => {
+    assert.equal(settings.value, '');
+    assert.match(settings.title, /Files to exclude/);
+    assert.equal(settings.validateInput('*.md'), undefined);
+    assert.match(settings.validateInput('*.{md'), /Unmatched/);
+    return ' *.md ';
+  });
+  await h.run('filterFiles');
+  assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (1)', 'Unstaged changes (1)']);
+  assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts', 'src/local.ts']);
+  assert.equal(h.view.badge.value, 2);
+  assert.equal(h.view.badge.tooltip, '1 committed changes, 1 unstaged changes');
+  assert.equal(h.view.message, 'Files to exclude: *.md');
+  assert.equal(h.state.get('filesToExclude'), '*.md');
+  assert.equal(h.contexts.get('branchDiffy.filesFiltered'), true);
+  assert.equal(h.marker(), marker);
+  assert.equal(explorerDecoration(h, repo, 'README.md').badge, 'M');
+  assert.ok(await original(h, repo, 'README.md'));
+  assert.equal(compare.mock.callCount(), 0, 'Editing filters does not rerun Git comparisons');
+
+  await h.run('refresh');
+  assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts', 'src/local.ts']);
+  h.input(() => '*.md');
+  await h.run('includeFiles');
+  assert.equal(h.view.badge.value, 0, 'Exclusions override includes');
+  assert.equal(h.sections().length, 1, 'An empty filtered unstaged section is hidden');
+  assert.match(h.items()[0].label, /match the current filters/);
+  assert.match(h.view.message, /Files to include: \*\.md\nFiles to exclude: \*\.md/);
+
+  h.select((choices) => choices.find((choice) => choice.label === 'Clear file filters'));
+  await h.run('filterFiles');
+  assert.equal(h.view.badge.value, 6);
+  assert.equal(h.view.message, undefined);
+  assert.equal(h.contexts.get('branchDiffy.filesFiltered'), false);
+  assert.equal(h.state.get('filesToInclude'), '');
+  assert.equal(h.state.get('filesToExclude'), '');
+  assert.deepEqual(h.errors, []);
+});
+
+test('restores workspace filters, preserves cancelled edits, and clears individual filters with empty input', async (t) => {
+  const repo = fixture(t);
+  repo.write('base.txt', 'base\n'); repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('src/main.ts', 'main\n');
+  repo.write('src/main.test.ts', 'test\n');
+  repo.write('README.md', 'docs\n');
+  repo.commit('feature');
+  const h = await harness(t, [repository(repo)], {
+    state: { filesToInclude: '*.ts', filesToExclude: '*.test.ts' },
+  });
+  assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts']);
+  assert.equal(h.contexts.get('branchDiffy.filesFiltered'), true);
+  h.input((settings) => {
+    assert.equal(settings.value, '*.test.ts');
+    return undefined;
+  });
+  await h.run('excludeFiles');
+  assert.equal(h.state.get('filesToExclude'), '*.test.ts');
+  assert.equal(h.view.badge.value, 1);
+  await h.run('filterFiles'); // Cancel the picker too.
+  assert.equal(h.view.badge.value, 1);
+  h.input(() => '');
+  await h.run('excludeFiles');
+  assert.equal(h.view.badge.value, 2);
+  assert.equal(h.view.message, 'Files to include: *.ts');
+  await h.run('clearFileFilters');
+  assert.equal(h.view.badge.value, 3);
+  assert.equal(h.view.message, undefined);
+});
+
+test('filters deleted and renamed committed paths without requiring working files', async (t) => {
+  const repo = fixture(t);
+  repo.write('deleted.md', 'deleted\n');
+  repo.write('old.md', 'stable content for rename\n');
+  repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.git('rm', 'deleted.md');
+  repo.git('mv', 'old.md', 'new.txt');
+  repo.commit('feature');
+  const h = await harness(t, [repository(repo)], { state: { filesToExclude: '*.md' } });
+  assert.deepEqual(h.items().map((item) => [item.change.path, item.change.status]), [['new.txt', 'R']]);
+  h.input(() => '*.txt');
+  await h.run('excludeFiles');
+  assert.deepEqual(h.items().map((item) => [item.change.path, item.change.status]), [['deleted.md', 'D']]);
+});
+
+test('uses the latest filters when a pending repository refresh finishes', async (t) => {
+  const repo = fixture(t);
+  repo.write('base.txt', 'base\n'); repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('README.md', 'docs\n');
+  repo.write('file.ts', 'code\n'); repo.commit('feature');
+  const h = await harness(t, [repository(repo)]);
+  const { Git } = require('../dist/git');
+  const compare = Git.prototype.compare;
+  let release;
+  let started;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const queried = new Promise((resolve) => { started = resolve; });
+  t.after(() => release());
+  t.mock.method(Git.prototype, 'compare', async function (...args) {
+    const result = await compare.apply(this, args);
+    started();
+    await gate;
+    return result;
+  });
+  const pending = h.run('refresh');
+  await queried;
+  h.input(() => '*.md');
+  await h.run('excludeFiles');
+  release();
+  await pending;
+  assert.deepEqual(h.items().map((item) => item.change.path), ['file.ts']);
+});
+
+test('keeps workspace filters when switching repositories and preserves the repository header', async (t) => {
+  const one = fixture(t);
+  const two = fixture(t);
+  for (const repo of [one, two]) {
+    repo.write('base.txt', 'base\n'); repo.commit('base');
+    repo.write('README.md', 'local docs\n');
+    repo.write('file.ts', 'local code\n');
+  }
+  const second = repository(two);
+  const h = await harness(t, [repository(one), second], { state: { filesToExclude: '*.md' } });
+  assert.equal(h.view.message, `${path.basename(one.root)}\nFiles to exclude: *.md`);
+  assert.deepEqual(h.children(h.sections()[1]).map((item) => item.change.path), ['file.ts']);
+  h.select((choices) => choices.find((choice) => choice.repository === second));
+  await h.run('selectRepository');
+  assert.equal(h.view.message, `${path.basename(two.root)}\nFiles to exclude: *.md`);
+  assert.deepEqual(h.children(h.sections()[1]).map((item) => item.change.path), ['file.ts']);
+  h.input(() => '*');
+  await h.run('excludeFiles');
+  assert.equal(h.view.badge.value, 0);
+  assert.equal(h.items()[0].label, 'No files match the current filters.',
+    'Hidden unstaged-only changes are distinguished from an unchanged repository');
 });
 
 test('opens working files, deleted snapshots, and committed diffs including empty sides', async (t) => {

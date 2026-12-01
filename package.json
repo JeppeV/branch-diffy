@@ -26,6 +26,10 @@
       { "command": "branchDiffy.selectBranch", "title": "Select Comparison Branch", "category": "Branch Diffy", "icon": "$(git-branch)" },
       { "command": "branchDiffy.selectRepository", "title": "Select Repository", "category": "Branch Diffy", "icon": "$(repo)" },
       { "command": "branchDiffy.refresh", "title": "Refresh", "category": "Branch Diffy", "icon": "$(refresh)" },
+      { "command": "branchDiffy.filterFiles", "title": "Filter Files", "category": "Branch Diffy", "icon": "$(filter)" },
+      { "command": "branchDiffy.includeFiles", "title": "Files to Include…", "category": "Branch Diffy" },
+      { "command": "branchDiffy.excludeFiles", "title": "Files to Exclude…", "category": "Branch Diffy" },
+      { "command": "branchDiffy.clearFileFilters", "title": "Clear File Filters", "category": "Branch Diffy", "icon": "$(clear-all)" },
       { "command": "branchDiffy.toggleMarkers", "title": "Toggle Branch Markers", "category": "Branch Diffy" },
       { "command": "branchDiffy.enableMarkers", "title": "Enable Branch Markers (Currently Off)", "category": "Branch Diffy", "icon": "$(eye-closed)" },
       { "command": "branchDiffy.disableMarkers", "title": "Disable Branch Markers (Currently On)", "category": "Branch Diffy", "icon": "$(eye)" },
@@ -47,7 +51,11 @@
         { "command": "branchDiffy.selectRepository", "when": "view == branchDiffy.files && branchDiffy.repositoryCount > 1", "group": "navigation@2" },
         { "command": "branchDiffy.disableMarkers", "when": "view == branchDiffy.files && branchDiffy.markersEnabled", "group": "navigation@3" },
         { "command": "branchDiffy.enableMarkers", "when": "view == branchDiffy.files && !branchDiffy.markersEnabled", "group": "navigation@3" },
-        { "command": "branchDiffy.refresh", "when": "view == branchDiffy.files", "group": "navigation@4" }
+        { "command": "branchDiffy.filterFiles", "when": "view == branchDiffy.files", "group": "navigation@4" },
+        { "command": "branchDiffy.clearFileFilters", "when": "view == branchDiffy.files && branchDiffy.filesFiltered", "group": "navigation@5" },
+        { "command": "branchDiffy.refresh", "when": "view == branchDiffy.files", "group": "navigation@6" },
+        { "command": "branchDiffy.includeFiles", "when": "view == branchDiffy.files", "group": "filters@1" },
+        { "command": "branchDiffy.excludeFiles", "when": "view == branchDiffy.files", "group": "filters@2" }
       ],
       "view/item/context": [
         { "command": "branchDiffy.openDiff", "when": "view == branchDiffy.files && viewItem == branchDiffy.change", "group": "inline" }
@@ -55,6 +63,7 @@
       "commandPalette": [
         { "command": "branchDiffy.openDiff", "when": "false" },
         { "command": "branchDiffy.toggleMarkers", "when": "false" },
+        { "command": "branchDiffy.clearFileFilters", "when": "branchDiffy.filesFiltered" },
         { "command": "branchDiffy.disableMarkers", "when": "branchDiffy.markersEnabled" },
         { "command": "branchDiffy.enableMarkers", "when": "!branchDiffy.markersEnabled" }
       ]

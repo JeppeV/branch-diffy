@@ -49,6 +49,16 @@ test('pins API types to the minimum supported VS Code version', () => {
   assert.equal(manifest.devDependencies['@types/vscode'], manifest.engines.vscode.replace(/^\^/, ''));
 });
 
+test('contributes discoverable file filter commands and a conditional clear button', () => {
+  const commands = manifest.contributes.commands.map((command) => command.command);
+  for (const command of ['filterFiles', 'includeFiles', 'excludeFiles', 'clearFileFilters']) {
+    assert.ok(commands.includes(`branchDiffy.${command}`));
+  }
+  const actions = manifest.contributes.menus['view/title'];
+  assert.ok(actions.some((action) => action.command === 'branchDiffy.filterFiles' && action.group.startsWith('navigation')));
+  assert.ok(actions.some((action) => action.command === 'branchDiffy.clearFileFilters' && action.when.includes('branchDiffy.filesFiltered')));
+});
+
 test('keeps release metadata consistent with the lockfile and changelog', () => {
   const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
   assert.equal(lock.name, manifest.name);

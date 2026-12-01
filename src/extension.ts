@@ -1,6 +1,7 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { BranchFileDecorations } from './decorations';
+import { createFileFilter, FileFilters } from './fileFilters';
 import { branchLabel, Change, Git, MissingReferenceError, UnstagedChange } from './git';
 import { GitApi, GitExtension, Repository } from './gitApi';
 import { BranchMarkers } from './markers';
@@ -70,6 +71,9 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
   private readonly markersStatus: vscode.StatusBarItem;
   private repository: Repository | undefined;
   private items: Item[] = [new MessageItem('Loading repositories…')];
+  private readonly filters: FileFilters;
+  private matchesFile: (filePath: string) => boolean;
+  private changes: { generation: number; root: vscode.Uri; committed: ChangeItem[]; unstaged: ChangeItem[]; emptyMessage: string } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private generation = 0;
   private disposed = false;
@@ -81,6 +85,11 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     private readonly snapshots: SnapshotFileSystem,
     private readonly output: vscode.OutputChannel,
   ) {
+    this.filters = {
+      include: context.workspaceState.get<string>('filesToInclude') ?? '',
+      exclude: context.workspaceState.get<string>('filesToExclude') ?? '',
+    };
+    this.matchesFile = createFileFilter(this.filters);
     this.view = vscode.window.createTreeView('branchDiffy.files', { treeDataProvider: this, showCollapseAll: false });
     this.markers = new BranchMarkers(git, output, context.workspaceState.get<boolean>('markersEnabled') ?? true);
     this.explorerDecorations = new BranchFileDecorations(this.markers.enabled);
@@ -89,6 +98,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     this.markersStatus.command = 'branchDiffy.toggleMarkers';
     this.updateMarkersStatus();
     void vscode.commands.executeCommand('setContext', 'branchDiffy.markersEnabled', this.markers.enabled);
+    this.updateFilterContext();
     this.disposables.push(
       this.view,
       this.markers,
@@ -110,6 +120,10 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       vscode.commands.registerCommand('branchDiffy.refresh', () => this.refresh()),
       vscode.commands.registerCommand('branchDiffy.selectBranch', () => this.selectBranch()),
       vscode.commands.registerCommand('branchDiffy.selectRepository', () => this.selectRepository()),
+      vscode.commands.registerCommand('branchDiffy.filterFiles', () => this.filterFiles()),
+      vscode.commands.registerCommand('branchDiffy.includeFiles', () => this.editFilter('include')),
+      vscode.commands.registerCommand('branchDiffy.excludeFiles', () => this.editFilter('exclude')),
+      vscode.commands.registerCommand('branchDiffy.clearFileFilters', () => this.clearFileFilters()),
       vscode.commands.registerCommand('branchDiffy.toggleMarkers', () => this.setMarkersEnabled(!this.markers.enabled)),
       vscode.commands.registerCommand('branchDiffy.enableMarkers', () => this.setMarkersEnabled(true)),
       vscode.commands.registerCommand('branchDiffy.disableMarkers', () => this.setMarkersEnabled(false)),
@@ -189,6 +203,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     const generation = ++this.generation;
     const repository = this.repository;
     if (!repository) {
+      this.changes = undefined;
       this.markers.update(undefined);
       this.explorerDecorations.update(undefined);
       this.view.description = undefined;
@@ -205,7 +220,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     const head = repository.state.HEAD;
     const headName = head?.name ?? head?.commit?.slice(0, 8) ?? 'HEAD';
     this.view.description = `${baseName} (merge base) → ${headName}`;
-    this.view.message = this.api.repositories.length > 1 ? path.basename(repository.rootUri.fsPath) : undefined;
+    this.updateViewMessage();
     try {
       const [comparison, unstagedChanges] = await Promise.all([
         this.git.compare(repository.rootUri.fsPath, base),
@@ -236,20 +251,17 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
         .map((change) => new ChangeItem(
           change, repository.rootUri, comparison.baseCommit, comparison.headCommit, baseName, headName, 'unstaged',
         ));
-      this.view.badge = {
-        value: committedItems.length + unstagedItems.length,
-        tooltip: `${committedItems.length} committed changes, ${unstagedItems.length} unstaged changes`,
+      this.changes = {
+        generation, root: repository.rootUri, committed: committedItems, unstaged: unstagedItems,
+        emptyMessage: `No committed differences between the merge base with ${baseName} and ${headName}.`,
       };
-      this.setItems([
-        new SectionItem(repository.rootUri, 'committed', committedItems.length, committedItems.length ? committedItems
-          : [new MessageItem(`No committed differences between the merge base with ${baseName} and ${headName}.`)]),
-        ...(unstagedItems.length ? [new SectionItem(repository.rootUri, 'unstaged', unstagedItems.length, unstagedItems)] : []),
-      ]);
+      this.renderChanges();
     } catch (error) {
       if (this.disposed || generation !== this.generation) {
         return;
       }
       this.view.badge = undefined;
+      this.changes = undefined;
       this.markers.update(undefined);
       this.explorerDecorations.update(undefined);
       if (error instanceof MissingReferenceError) {
@@ -265,6 +277,95 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
         this.setItems([new MessageItem(`Could not compare branches: ${message}`, undefined, true)]);
       }
     }
+  }
+
+  private updateFilterContext(): void {
+    void vscode.commands.executeCommand('setContext', 'branchDiffy.filesFiltered', !!(this.filters.include || this.filters.exclude));
+  }
+
+  private updateViewMessage(): void {
+    if (!this.repository) {
+      return;
+    }
+    this.view.message = [
+      ...(this.api.repositories.length > 1 ? [path.basename(this.repository.rootUri.fsPath)] : []),
+      ...(this.filters.include ? [`Files to include: ${this.filters.include}`] : []),
+      ...(this.filters.exclude ? [`Files to exclude: ${this.filters.exclude}`] : []),
+    ].join('\n') || undefined;
+  }
+
+  private renderChanges(): void {
+    this.updateViewMessage();
+    if (!this.changes || this.changes.generation !== this.generation) {
+      return;
+    }
+    const { root, committed, unstaged, emptyMessage } = this.changes;
+    const visibleCommitted = committed.filter((item) => this.matchesFile(item.change.path));
+    const visibleUnstaged = unstaged.filter((item) => this.matchesFile(item.change.path));
+    const allHidden = !visibleCommitted.length && !visibleUnstaged.length && (committed.length || unstaged.length);
+    const committedMessage = allHidden ? 'No files match the current filters.'
+      : committed.length ? 'No committed files match the current filters.' : emptyMessage;
+    this.view.badge = {
+      value: visibleCommitted.length + visibleUnstaged.length,
+      tooltip: `${visibleCommitted.length} committed changes, ${visibleUnstaged.length} unstaged changes`,
+    };
+    this.setItems([
+      new SectionItem(root, 'committed', visibleCommitted.length, visibleCommitted.length ? visibleCommitted
+        : [new MessageItem(committedMessage)]),
+      ...(visibleUnstaged.length ? [new SectionItem(root, 'unstaged', visibleUnstaged.length, visibleUnstaged)] : []),
+    ]);
+  }
+
+  private async filterFiles(): Promise<void> {
+    const selected = await vscode.window.showQuickPick([
+      { label: 'Files to include', description: this.filters.include || 'All files', filter: 'include' as const },
+      { label: 'Files to exclude', description: this.filters.exclude || 'None', filter: 'exclude' as const },
+      { label: 'Clear file filters', description: 'Show all changed files', filter: undefined },
+    ], { title: 'Branch Diffy: Filter Files', placeHolder: 'Choose a filter to edit' });
+    if (selected && !this.disposed) {
+      if (selected.filter) {
+        await this.editFilter(selected.filter);
+      } else {
+        await this.clearFileFilters();
+      }
+    }
+  }
+
+  private async editFilter(filter: keyof FileFilters): Promise<void> {
+    const value = await vscode.window.showInputBox({
+      title: `Branch Diffy: Files to ${filter}`,
+      value: this.filters[filter],
+      placeHolder: filter === 'include' ? 'e.g. *.ts, *.tsx or src/**' : 'e.g. *.md, **/generated/**',
+      prompt: 'Comma-separated glob patterns, like VS Code Search. Use ./ for the repository root. Leave empty to clear.',
+      validateInput: (input) => {
+        try {
+          createFileFilter({ ...this.filters, [filter]: input });
+          return undefined;
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      },
+    });
+    if (value !== undefined && !this.disposed) {
+      this.filters[filter] = value.trim();
+      await this.applyFilters();
+    }
+  }
+
+  private async clearFileFilters(): Promise<void> {
+    this.filters.include = '';
+    this.filters.exclude = '';
+    await this.applyFilters();
+  }
+
+  private async applyFilters(): Promise<void> {
+    this.matchesFile = createFileFilter(this.filters);
+    this.updateFilterContext();
+    this.renderChanges();
+    await Promise.all([
+      this.context.workspaceState.update('filesToInclude', this.filters.include),
+      this.context.workspaceState.update('filesToExclude', this.filters.exclude),
+    ]);
   }
 
   private updateMarkersStatus(): void {

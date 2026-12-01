@@ -19,6 +19,20 @@ Supports local folders and remote extension hosts (WSL, SSH, and Dev Containers)
 
 The view refreshes when Git reports repository changes, when it becomes visible, or when you select **Refresh**. Workspaces with multiple repositories also get a **Select Repository** button. The selected comparison branch is remembered separately for each repository in the workspace.
 
+### File filters
+
+Click the **Filter Files** (funnel) button in the view title, then choose **Files to include** or **Files to exclude** and enter glob patterns, like VS Code Search:
+
+- `*.md` excludes (or includes) Markdown files at any depth.
+- `*.ts, *.tsx` matches either extension; `*.{ts,tsx}` also works.
+- `docs` or `docs/**` matches a folder and its descendants at any depth.
+- `./src/**` matches only the selected repository's root `src` folder.
+- `*`, `**`, `?`, and character ranges such as `[a-z]` are supported. Patterns are case-sensitive; use `/` or `\` as path separators.
+
+An empty include filter includes everything; exclusions always win. Both sections and their counts are filtered using the displayed file path (the new path for renames), including deleted files. Active patterns appear above the list. Edit them through the funnel button or the view's **…** menu; empty an input to clear that filter, or use **Clear File Filters** to reset both.
+
+Filters are remembered for the workspace and apply to whichever repository you select. They only affect this view, not editor markers, Explorer decorations, Git ignore rules, or VS Code's Search settings.
+
 ### Native editor markers
 
 Branch Diffy starts automatically after VS Code finishes starting, without needing to open its sidebar, and enables native, theme-aware gutter markers for the selected repository: green for added lines, blue for modified lines, and red for deleted lines. Click a marker to see VS Code's inline change preview. Renamed files compare against their original path at the merge base.

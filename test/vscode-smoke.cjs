@@ -26,6 +26,65 @@ async function waitFor(check, message) {
   }
 }
 
+async function testFileFilters() {
+  await vscode.commands.executeCommand('branchDiffy.files.focus');
+  await vscode.commands.executeCommand('branchDiffy.refresh');
+  await vscode.commands.executeCommand('list.focusFirst');
+  await vscode.commands.executeCommand('list.expand');
+  const inputTitle = (title) => workbench(`
+    [...document.querySelectorAll('.quick-input-title')].some(element => element.textContent === ${JSON.stringify(title)})
+  `);
+  const enterFilter = async (value) => {
+    await workbench(`(() => {
+      const input = document.querySelector('.quick-input-widget input[type="text"]');
+      input.value = ${JSON.stringify(value)};
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    })()`);
+    await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+  };
+  await workbench(`(() => {
+    const filter = [...document.querySelectorAll('.action-label')].find(element =>
+      element.getAttribute('aria-label')?.startsWith('Filter Files'));
+    if (!filter) { throw new Error('Filter Files button is missing'); }
+    filter.click();
+    return true;
+  })()`);
+  await waitFor(() => inputTitle('Branch Diffy: Filter Files'), 'The native filter button opens a picker');
+  await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
+  await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+  await waitFor(() => inputTitle('Branch Diffy: Files to exclude'), 'Choosing the exclusion filter opens its native input');
+  await enterFilter('*.txt');
+  await waitFor(() => workbench(`
+    [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('match the current filters'))
+      && ![...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Unstaged changes'))
+  `), 'A simple extension glob filters committed and unstaged files in the rendered tree');
+  assert.equal(await workbench(`document.body.textContent.includes('Files to exclude: *.txt')`), true,
+    'Active patterns remain visible above the tree');
+  await vscode.commands.executeCommand('branchDiffy.clearFileFilters');
+
+  const including = vscode.commands.executeCommand('branchDiffy.includeFiles');
+  await waitFor(() => inputTitle('Branch Diffy: Files to include'), 'The include filter command opens its native input');
+  await enterFilter('./added.txt');
+  await including;
+  await waitFor(() => workbench(`
+    [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Committed changes (1)'))
+      && [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('added.txt'))
+      && ![...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('deleted.txt'))
+  `), 'The rendered tree supports root-relative inclusion filters');
+  await workbench(`(() => {
+    const clear = [...document.querySelectorAll('.action-label')].find(element =>
+      element.getAttribute('aria-label')?.startsWith('Clear File Filters'));
+    if (!clear) { throw new Error('Clear File Filters button is missing'); }
+    clear.click();
+    return true;
+  })()`);
+  await waitFor(() => workbench(`
+    [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('deleted.txt'))
+      && [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Unstaged changes'))
+  `), 'The native clear button restores both sections');
+}
+
 async function run() {
   const root = vscode.Uri.file(process.env.BRANCH_DIFFY_TEST_ROOT);
   const git = (await vscode.extensions.getExtension('vscode.git').activate()).getAPI(1);
@@ -53,7 +112,10 @@ async function run() {
   await vscode.commands.executeCommand('branchDiffy.refresh');
 
   const commands = await vscode.commands.getCommands(true);
-  for (const command of ['refresh', 'selectBranch', 'selectRepository', 'openFile', 'openDiff', 'toggleMarkers', 'enableMarkers', 'disableMarkers']) {
+  for (const command of [
+    'refresh', 'selectBranch', 'selectRepository', 'openFile', 'openDiff', 'toggleMarkers', 'enableMarkers', 'disableMarkers',
+    'filterFiles', 'includeFiles', 'excludeFiles', 'clearFileFilters',
+  ]) {
     assert.ok(commands.includes(`branchDiffy.${command}`), `${command} is registered`);
   }
   assert.equal(vscode.workspace.getConfiguration('branchDiffy').get('defaultBaseBranch'), 'main');
@@ -97,6 +159,7 @@ async function run() {
   assert.equal(await workbench(`
     [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('only-on-main.txt'))
   `), false, 'The PR-style sidebar excludes files added only on main after the merge base');
+
   await selectRow(1, vscode.Uri.joinPath(root, 'added.txt'), 'Selecting the first changed file opens the working copy');
   assert.equal(vscode.window.activeTextEditor.document.getText(), 'added\n');
   await selectRow(2, deleted, 'Selecting a deleted file opens its historical snapshot');
@@ -406,6 +469,7 @@ async function run() {
     }
   }
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+  await testFileFilters();
   console.log('Branch Diffy: VS Code extension-host smoke test passed.');
 }
 
