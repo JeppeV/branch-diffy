@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Toggle changed files between a flat list and a collapsible folder tree, with the layout remembered per workspace.
 - Default File Filters to the minimum pane height and give Changed Files the remaining sidebar space.
 - Show visible/total file counts in each changed-file section while a file filter is active.
 - Place live **files to include** and **files to exclude** text fields above the changed-file list, with inline pattern validation.

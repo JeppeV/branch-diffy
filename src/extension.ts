@@ -10,6 +10,7 @@ import { indexSnapshotUri, SnapshotFileSystem, snapshotScheme, snapshotUri } fro
 import { statusInfo } from './status';
 
 type Section = 'committed' | 'unstaged';
+type FileLayout = 'list' | 'tree';
 
 const statusScheme = 'branch-diffy-status';
 
@@ -47,12 +48,24 @@ class MessageItem extends vscode.TreeItem {
   }
 }
 
+class FolderItem extends vscode.TreeItem {
+  readonly children: (FolderItem | ChangeItem)[] = [];
+
+  constructor(root: vscode.Uri, section: Section, readonly folderPath: string) {
+    super(path.posix.basename(folderPath), vscode.TreeItemCollapsibleState.Expanded);
+    this.id = `folder:${root.toString()}:${section}:${folderPath}`;
+    this.contextValue = 'branchDiffy.folder';
+    this.iconPath = new vscode.ThemeIcon('folder');
+    this.tooltip = folderPath;
+  }
+}
+
 class SectionItem extends vscode.TreeItem {
   constructor(
     root: vscode.Uri,
     section: Section,
     count: number,
-    readonly children: (ChangeItem | MessageItem)[],
+    readonly children: (FolderItem | ChangeItem | MessageItem)[],
     totalCount?: number,
   ) {
     const countLabel = totalCount === undefined ? String(count) : `showing ${count}/${totalCount}`;
@@ -61,7 +74,7 @@ class SectionItem extends vscode.TreeItem {
   }
 }
 
-type Item = SectionItem | ChangeItem | MessageItem;
+type Item = SectionItem | FolderItem | ChangeItem | MessageItem;
 
 class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposable {
   private readonly changed = new vscode.EventEmitter<Item | undefined>();
@@ -76,6 +89,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
   private items: Item[] = [new MessageItem('Loading repositories…')];
   private readonly filters: FileFilters;
   private readonly filterView: FileFiltersView;
+  private fileLayout: FileLayout;
   private matchesFile: (filePath: string) => boolean;
   private changes: { generation: number; root: vscode.Uri; committed: ChangeItem[]; unstaged: ChangeItem[]; emptyMessage: string } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -89,6 +103,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     private readonly snapshots: SnapshotFileSystem,
     private readonly output: vscode.OutputChannel,
   ) {
+    this.fileLayout = context.workspaceState.get<FileLayout>('fileLayout') === 'tree' ? 'tree' : 'list';
     this.filters = {
       include: context.workspaceState.get<string>('filesToInclude') ?? '',
       exclude: context.workspaceState.get<string>('filesToExclude') ?? '',
@@ -106,6 +121,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     this.markersStatus.command = 'branchDiffy.toggleMarkers';
     this.updateMarkersStatus();
     void vscode.commands.executeCommand('setContext', 'branchDiffy.markersEnabled', this.markers.enabled);
+    void vscode.commands.executeCommand('setContext', 'branchDiffy.treeView', this.fileLayout === 'tree');
     this.updateFilterContext();
     this.disposables.push(
       this.view,
@@ -134,6 +150,8 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       vscode.commands.registerCommand('branchDiffy.includeFiles', () => this.filterView.focus('include')),
       vscode.commands.registerCommand('branchDiffy.excludeFiles', () => this.filterView.focus('exclude')),
       vscode.commands.registerCommand('branchDiffy.clearFileFilters', () => this.clearFileFilters()),
+      vscode.commands.registerCommand('branchDiffy.viewAsTree', () => this.setFileLayout('tree')),
+      vscode.commands.registerCommand('branchDiffy.viewAsList', () => this.setFileLayout('list')),
       vscode.commands.registerCommand('branchDiffy.toggleMarkers', () => this.setMarkersEnabled(!this.markers.enabled)),
       vscode.commands.registerCommand('branchDiffy.enableMarkers', () => this.setMarkersEnabled(true)),
       vscode.commands.registerCommand('branchDiffy.disableMarkers', () => this.setMarkersEnabled(false)),
@@ -150,7 +168,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
 
   getChildren(item?: Item): Item[] {
     if (item) {
-      return item instanceof SectionItem ? item.children : [];
+      return item instanceof SectionItem || item instanceof FolderItem ? item.children : [];
     }
     return this.items;
   }
@@ -317,11 +335,53 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       tooltip: `${visibleCommitted.length} committed changes, ${visibleUnstaged.length} unstaged changes`,
     };
     this.setItems([
-      new SectionItem(root, 'committed', visibleCommitted.length, visibleCommitted.length ? visibleCommitted
+      new SectionItem(root, 'committed', visibleCommitted.length, visibleCommitted.length ? this.layoutChanges(visibleCommitted)
         : [new MessageItem(committedMessage)], filtered ? committed.length : undefined),
-      ...(visibleUnstaged.length ? [new SectionItem(root, 'unstaged', visibleUnstaged.length, visibleUnstaged,
+      ...(visibleUnstaged.length ? [new SectionItem(root, 'unstaged', visibleUnstaged.length, this.layoutChanges(visibleUnstaged),
         filtered ? unstaged.length : undefined)] : []),
     ]);
+  }
+
+  private layoutChanges(items: ChangeItem[]): (FolderItem | ChangeItem)[] {
+    const children: (FolderItem | ChangeItem)[] = [];
+    const folders = new Map<string, FolderItem>();
+    for (const item of items) {
+      const directory = path.posix.dirname(item.change.path);
+      item.description = this.fileLayout === 'list' && directory !== '.' ? directory : '';
+      if (this.fileLayout === 'list') {
+        continue;
+      }
+      let siblings = children;
+      let folderPath = '';
+      for (const name of item.change.path.split('/').slice(0, -1)) {
+        folderPath = folderPath ? `${folderPath}/${name}` : name;
+        let folder = folders.get(folderPath);
+        if (!folder) {
+          folder = new FolderItem(item.root, item.section, folderPath);
+          folders.set(folderPath, folder);
+          siblings.push(folder);
+        }
+        siblings = folder.children;
+      }
+      siblings.push(item);
+    }
+    const compare = (a: FolderItem | ChangeItem, b: FolderItem | ChangeItem): number => {
+      const aPath = a instanceof FolderItem ? a.folderPath : a.change.path;
+      const bPath = b instanceof FolderItem ? b.folderPath : b.change.path;
+      return Number(b instanceof FolderItem) - Number(a instanceof FolderItem) || aPath.localeCompare(bPath);
+    };
+    children.sort(compare);
+    for (const folder of folders.values()) {
+      folder.children.sort(compare);
+    }
+    return this.fileLayout === 'tree' ? children : items;
+  }
+
+  private async setFileLayout(layout: FileLayout): Promise<void> {
+    this.fileLayout = layout;
+    this.renderChanges();
+    await vscode.commands.executeCommand('setContext', 'branchDiffy.treeView', layout === 'tree');
+    await this.context.workspaceState.update('fileLayout', layout);
   }
 
   private async clearFileFilters(): Promise<void> {

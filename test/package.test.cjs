@@ -70,6 +70,21 @@ test('contributes top-of-sidebar filter inputs and a conditional clear button', 
     && action.when === 'view == branchDiffy.filters && branchDiffy.filesFiltered'));
 });
 
+test('contributes opposite tree/list toolbar actions and Command Palette entries', () => {
+  for (const [command, icon, when] of [
+    ['viewAsTree', 'list-tree', '!branchDiffy.treeView'],
+    ['viewAsList', 'list-flat', 'branchDiffy.treeView'],
+  ]) {
+    const id = `branchDiffy.${command}`;
+    const contribution = manifest.contributes.commands.find((entry) => entry.command === id);
+    assert.equal(contribution.icon, `$(${icon})`);
+    assert.equal(contribution.toggled, undefined, 'VS Code ignores toggled metadata on contributed commands');
+    assert.ok(manifest.contributes.menus['view/title'].some((entry) => entry.command === id
+      && entry.when === `view == branchDiffy.files && ${when}` && entry.group.startsWith('navigation')));
+    assert.ok(manifest.contributes.menus.commandPalette.some((entry) => entry.command === id && entry.when === when));
+  }
+});
+
 test('keeps release metadata consistent with the lockfile and changelog', () => {
   const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
   assert.equal(lock.name, manifest.name);

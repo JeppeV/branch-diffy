@@ -210,6 +210,10 @@ async function harness(t, repositories = [], options = {}) {
   if (options.refresh !== false) {
     await commands.get('branchDiffy.refresh')();
   }
+  const leaves = (item) => {
+    const children = view.provider.getChildren(item);
+    return children.length ? children.flatMap(leaves) : [item];
+  };
   return {
     view, api, opened, closed, commands, providers, calls, errors, state, contexts, webviewProviders,
     get filters() { return filters; },
@@ -222,10 +226,7 @@ async function harness(t, repositories = [], options = {}) {
     select: (fn) => { pick = fn; },
     sections: () => view.provider.getChildren(),
     children: (item) => view.provider.getChildren(item),
-    items: () => view.provider.getChildren().flatMap((item) => {
-      const children = view.provider.getChildren(item);
-      return children.length ? children : [item];
-    }),
+    items: () => view.provider.getChildren().flatMap(leaves),
     run: (command, ...args) => vscode.commands.executeCommand(`branchDiffy.${command}`, ...args),
   };
 }
@@ -280,6 +281,163 @@ test('shows native-style status decorations scoped to the branch view', async (t
     assert.match(decoration.color.id, /^gitDecoration\./);
   }
   assert.equal(h.decorations.provideFileDecoration(Uri.file(path.join(repo.root, 'modified.txt'))), undefined);
+});
+
+test('toggles both sections between a flat list and sorted folders without rerunning Git or changing file actions', async (t) => {
+  const repo = fixture(t);
+  repo.write('base.txt', 'base\n'); repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  for (const file of ['a.txt', 'src/z.ts', 'src/a.ts', 'src/nested/file.ts', 'docs/readme.md']) {
+    repo.write(file, `${file}\n`);
+  }
+  repo.commit('feature');
+  repo.write('src/a.ts', 'local edit\n');
+  repo.write('src/nested/local.ts', 'untracked\n');
+  const h = await harness(t, [repository(repo)]);
+  const marker = h.marker();
+  const flat = h.items();
+  const sections = h.sections().map((section) => section.label);
+  const ids = flat.map((item) => item.id);
+  const { Git } = require('../dist/git');
+  const compare = t.mock.method(Git.prototype, 'compare');
+  const unstaged = t.mock.method(Git.prototype, 'unstagedChanges');
+  assert.equal(h.contexts.get('branchDiffy.treeView'), false, 'Flat layout is the default');
+  assert.equal(flat.find((item) => item.change.path === 'src/nested/file.ts').description, 'src/nested');
+
+  await h.run('viewAsTree');
+  assert.equal(h.state.get('fileLayout'), 'tree');
+  assert.equal(h.contexts.get('branchDiffy.treeView'), true);
+  assert.deepEqual(h.sections().map((section) => section.label), sections);
+  const committed = h.children(h.sections()[0]);
+  assert.deepEqual(committed.map((item) => item.label), ['docs', 'src', 'a.txt']);
+  const src = committed[1];
+  assert.equal(src.collapsibleState, 2);
+  assert.equal(src.iconPath.id, 'folder');
+  assert.equal(src.contextValue, 'branchDiffy.folder');
+  assert.equal(src.command, undefined);
+  assert.deepEqual(h.children(src).map((item) => item.label), ['nested', 'a.ts', 'z.ts']);
+  const nested = h.children(src)[0];
+  assert.equal(nested.tooltip, 'src/nested');
+  assert.deepEqual(h.children(nested).map((item) => item.label), ['file.ts']);
+  const unstagedSrc = h.children(h.sections()[1])[0];
+  assert.equal(unstagedSrc.label, 'src');
+  assert.notEqual(src.id, unstagedSrc.id, 'The same folder in each section has a distinct identity');
+  const tree = h.items();
+  assert.equal(tree.length, flat.length);
+  assert.equal(h.view.badge.value, flat.length, 'Folders do not inflate file counts');
+  assert.equal(new Set([...tree.map((item) => item.id), src.id, unstagedSrc.id]).size, tree.length + 2);
+  for (const item of tree) {
+    assert.ok(flat.includes(item), 'File items and their commands are reused');
+    assert.equal(item.description, '', 'Parent paths are not repeated in tree layout');
+    assert.equal(h.decorations.provideFileDecoration(item.resourceUri).badge, item.change.status);
+    assert.equal(item.command.arguments[0], item);
+  }
+  const folderId = nested.id;
+  await h.run('viewAsTree');
+  assert.equal(h.children(h.children(h.sections()[0])[1])[0].id, folderId, 'Folder IDs remain stable across renders');
+  await h.run('viewAsList');
+  assert.equal(h.state.get('fileLayout'), 'list');
+  assert.equal(h.contexts.get('branchDiffy.treeView'), false);
+  assert.deepEqual(h.items().map((item) => item.id), ids, 'Switching back restores the original flat order and IDs');
+  assert.equal(flat.find((item) => item.change.path === 'src/nested/file.ts').description, 'src/nested');
+  assert.equal(compare.mock.callCount(), 0);
+  assert.equal(unstaged.mock.callCount(), 0);
+  assert.equal(h.marker(), marker);
+  assert.deepEqual(h.errors, []);
+});
+
+test('restores tree layout and filters out empty folders while keeping file totals', async (t) => {
+  const repo = fixture(t);
+  repo.write('base.txt', 'base\n'); repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('docs/readme.md', 'docs\n');
+  repo.write('src/nested/main.ts', 'code\n'); repo.commit('feature');
+  repo.write('docs/local.md', 'local docs\n');
+  repo.write('src/local.ts', 'local code\n');
+  const h = await harness(t, [repository(repo)], { state: { fileLayout: 'tree' } });
+  assert.equal(h.contexts.get('branchDiffy.treeView'), true);
+  const srcId = h.children(h.sections()[0])[1].id;
+  await h.editFilter('exclude', '*.md');
+  assert.deepEqual(h.sections().map((section) => section.label), [
+    'Committed changes (showing 1/2)', 'Unstaged changes (showing 1/2)',
+  ]);
+  for (const section of h.sections()) {
+    assert.deepEqual(h.children(section).map((item) => item.label), ['src'], 'Empty docs folders are omitted');
+  }
+  assert.equal(h.children(h.sections()[0])[0].id, srcId);
+  assert.deepEqual(h.items().map((item) => item.change.path), ['src/nested/main.ts', 'src/local.ts']);
+  await h.run('refresh');
+  assert.equal(h.children(h.sections()[0])[0].id, srcId);
+  await h.editFilter('include', '*.md');
+  assert.equal(h.sections().length, 1);
+  assert.equal(h.items()[0].label, 'No files match the current filters.');
+  assert.equal(h.view.badge.value, 0);
+  await h.run('clearFileFilters');
+  assert.deepEqual(h.children(h.sections()[0]).map((item) => item.label), ['docs', 'src']);
+  assert.equal(h.state.get('fileLayout'), 'tree', 'Filter changes do not change the layout preference');
+});
+
+test('tree layout preserves deleted and renamed paths, file-to-folder replacements, and committed diffs', async (t) => {
+  const repo = fixture(t);
+  repo.write('replaced', 'old file\n');
+  repo.write('gone/deleted.txt', 'deleted\n');
+  repo.write('old/name.txt', 'stable content for rename\n');
+  const base = repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.git('rm', 'replaced', 'gone/deleted.txt');
+  repo.write('replaced/new.txt', 'new file\n');
+  repo.write('new folder/.keep', 'keep\n');
+  repo.git('mv', 'old/name.txt', 'new folder/renamed ü.txt');
+  const head = repo.commit('feature');
+  const h = await harness(t, [repository(repo)], { state: { fileLayout: 'tree' } });
+  const roots = h.children(h.sections()[0]);
+  assert.deepEqual(roots.map((item) => item.label), ['gone', 'new folder', 'replaced', 'replaced']);
+  assert.notEqual(roots[2].id, roots[3].id, 'A deleted file and its replacement folder have distinct IDs');
+  assert.equal(h.children(roots[0])[0].change.path, 'gone/deleted.txt', 'Deleted folders do not need to exist on disk');
+  assert.ok(!roots.some((item) => item.label === 'old'), 'Renames appear under the destination folder');
+  const renamed = h.items().find((item) => item.change.status === 'R');
+  assert.equal(renamed.change.path, 'new folder/renamed ü.txt');
+  await h.run('openDiff', renamed);
+  const [command, left, right] = h.calls.at(-1);
+  assert.equal(command, 'vscode.diff');
+  assert.equal(JSON.parse(left.query).path, 'old/name.txt');
+  assert.equal(JSON.parse(left.query).commit, base);
+  assert.equal(JSON.parse(right.query).path, renamed.change.path);
+  assert.equal(JSON.parse(right.query).commit, head);
+  await h.run('openFile', renamed);
+  assert.equal(h.calls.at(-1)[1].fsPath, path.join(repo.root, 'new folder', 'renamed ü.txt'));
+  const deleted = h.items().find((item) => item.change.path === 'gone/deleted.txt');
+  await h.run('openFile', deleted);
+  assert.equal(JSON.parse(h.calls.at(-1)[1].query).commit, base);
+  const calls = h.calls.length;
+  await h.run('openFile', roots[0]);
+  await h.run('openDiff', roots[0]);
+  assert.equal(h.calls.length, calls, 'Folder rows do not open files or diffs');
+  assert.deepEqual(h.errors, []);
+});
+
+test('allows choosing a layout before opening a repository and keeps it when switching repositories', async (t) => {
+  const h = await harness(t);
+  await h.run('viewAsTree');
+  assert.equal(h.state.get('fileLayout'), 'tree');
+  assert.deepEqual(h.items(), []);
+  const one = fixture(t);
+  const two = fixture(t);
+  for (const repo of [one, two]) {
+    repo.write('base.txt', 'base\n'); repo.commit('base');
+    repo.write('src/local.ts', 'local\n');
+  }
+  const first = repository(one);
+  const second = repository(two);
+  await nextRefresh(h, () => { h.api.repositories = [first, second]; h.opened.fire(first); });
+  assert.equal(h.children(h.sections()[1])[0].label, 'src');
+  const firstFolderId = h.children(h.sections()[1])[0].id;
+  h.select((choices) => choices.find((choice) => choice.repository === second));
+  await h.run('selectRepository');
+  assert.equal(h.children(h.sections()[1])[0].label, 'src');
+  assert.notEqual(h.children(h.sections()[1])[0].id, firstFolderId, 'Folder IDs include the repository');
+  assert.equal(h.contexts.get('branchDiffy.treeView'), true);
+  assert.deepEqual(h.errors, []);
 });
 
 test('focuses inline filter fields from existing commands, including before the view is resolved', async (t) => {
@@ -449,12 +607,12 @@ test('filters deleted and renamed committed paths without requiring working file
   assert.deepEqual(h.items().map((item) => [item.change.path, item.change.status]), [['deleted.md', 'D']]);
 });
 
-test('uses the latest filters when a pending repository refresh finishes', async (t) => {
+test('uses the latest filters and layout when a pending repository refresh finishes', async (t) => {
   const repo = fixture(t);
   repo.write('base.txt', 'base\n'); repo.commit('base');
   repo.git('checkout', '-b', 'feature');
   repo.write('README.md', 'docs\n');
-  repo.write('file.ts', 'code\n'); repo.commit('feature');
+  repo.write('src/file.ts', 'code\n'); repo.commit('feature');
   const h = await harness(t, [repository(repo)]);
   const { Git } = require('../dist/git');
   const compare = Git.prototype.compare;
@@ -472,9 +630,11 @@ test('uses the latest filters when a pending repository refresh finishes', async
   const pending = h.run('refresh');
   await queried;
   await h.editFilter('exclude', '*.md');
+  await h.run('viewAsTree');
   release();
   await pending;
-  assert.deepEqual(h.items().map((item) => item.change.path), ['file.ts']);
+  assert.deepEqual(h.items().map((item) => item.change.path), ['src/file.ts']);
+  assert.equal(h.children(h.sections()[0])[0].label, 'src');
 });
 
 test('keeps workspace filters when switching repositories and preserves the repository header', async (t) => {

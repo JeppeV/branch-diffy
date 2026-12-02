@@ -100,6 +100,65 @@ async function testFileFilters() {
     && document.getElementById('exclude').value === ''`), true, 'The clear action synchronizes both fields');
 }
 
+async function testFolderHierarchy() {
+  await vscode.commands.executeCommand('branchDiffy.files.focus');
+  await vscode.commands.executeCommand('branchDiffy.refresh');
+  const rows = () => workbench(`(() => {
+    const pane = [...document.querySelectorAll('.pane')].find(pane =>
+      pane.querySelector('.pane-header')?.textContent.includes('Changed Files'));
+    return [...pane.querySelectorAll('.monaco-list-row')].map(row => ({
+      name: row.querySelector('.label-name')?.textContent,
+      description: row.querySelector('.label-description')?.textContent ?? '',
+      level: Number(row.getAttribute('aria-level')),
+      expanded: row.getAttribute('aria-expanded'),
+    }));
+  })()`);
+  const toolbar = (title, click = false) => workbench(`(() => {
+    const pane = [...document.querySelectorAll('.pane')].find(pane =>
+      pane.querySelector('.pane-header')?.textContent.includes('Changed Files'));
+    const action = [...pane.querySelectorAll('.action-label')].find(element =>
+      element.getAttribute('aria-label')?.startsWith(${JSON.stringify(title)}));
+    if (action && ${click}) { action.click(); }
+    return !!action;
+  })()`);
+  await waitFor(() => toolbar('View as Tree'), 'Flat layout offers the tree toolbar button');
+  assert.equal(await toolbar('View as List'), false);
+  assert.equal(await toolbar('View as Tree', true), true);
+  await waitFor(async () => {
+    const rendered = await rows();
+    return ['z-branch-parent', 'z-native-parent'].every(name =>
+      rendered.some(row => row.name === name && row.level === 2 && row.expanded === 'true'))
+      && ['branch-nested.txt', 'native-nested.txt'].every(name =>
+        rendered.some(row => row.name === name && row.level === 4 && !row.description));
+  }, 'Both sections render collapsible folders and nested files without repeating parent paths');
+  await waitFor(() => toolbar('View as List'), 'Tree layout offers the list toolbar button');
+  assert.equal(await toolbar('View as Tree'), false);
+
+  const toggleFolder = () => workbench(`(() => {
+    const row = [...document.querySelectorAll('.monaco-list-row')].find(row =>
+      row.querySelector('.label-name')?.textContent === 'z-branch-parent');
+    row.querySelector('.monaco-tl-twistie').click();
+    return true;
+  })()`);
+  await toggleFolder();
+  await waitFor(async () => {
+    const rendered = await rows();
+    return rendered.some(row => row.name === 'z-branch-parent' && row.expanded === 'false')
+      && !rendered.some(row => row.name === 'branch-nested.txt')
+      && rendered.some(row => row.name === 'native-nested.txt');
+  }, 'Collapsing a committed folder hides only its descendants');
+  await toggleFolder();
+  await waitFor(async () => (await rows()).some(row => row.name === 'branch-nested.txt'),
+    'Expanding the folder restores its files');
+  assert.equal(await toolbar('View as List', true), true);
+  await waitFor(async () => {
+    const rendered = await rows();
+    return !rendered.some(row => row.name === 'z-branch-parent')
+      && rendered.some(row => row.name === 'branch-nested.txt' && row.level === 2
+        && row.description === 'z-branch-parent/z-branch-child');
+  }, 'The list toolbar button restores flat files and their path descriptions');
+}
+
 async function run() {
   const root = vscode.Uri.file(process.env.BRANCH_DIFFY_TEST_ROOT);
   const git = (await vscode.extensions.getExtension('vscode.git').activate()).getAPI(1);
@@ -129,7 +188,7 @@ async function run() {
   const commands = await vscode.commands.getCommands(true);
   for (const command of [
     'refresh', 'selectBranch', 'selectRepository', 'openFile', 'openDiff', 'toggleMarkers', 'enableMarkers', 'disableMarkers',
-    'filterFiles', 'includeFiles', 'excludeFiles', 'clearFileFilters',
+    'filterFiles', 'includeFiles', 'excludeFiles', 'clearFileFilters', 'viewAsTree', 'viewAsList',
   ]) {
     assert.ok(commands.includes(`branchDiffy.${command}`), `${command} is registered`);
   }
@@ -138,7 +197,8 @@ async function run() {
 
   if (process.env.BRANCH_DIFFY_TEST_FILTERS_ONLY === '1') {
     await testFileFilters();
-    console.log('Branch Diffy: VS Code filter-view smoke test passed.');
+    await testFolderHierarchy();
+    console.log('Branch Diffy: VS Code filter/layout smoke test passed.');
     return;
   }
 
@@ -491,6 +551,7 @@ async function run() {
   }
   await vscode.commands.executeCommand('workbench.action.closeAllEditors');
   await testFileFilters();
+  await testFolderHierarchy();
   console.log('Branch Diffy: VS Code extension-host smoke test passed.');
 }
 

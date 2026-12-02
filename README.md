@@ -19,6 +19,10 @@ Supports local folders and remote extension hosts (WSL, SSH, and Dev Containers)
 
 The view refreshes when Git reports repository changes, when it becomes visible, or when you select **Refresh**. Workspaces with multiple repositories also get a **Select Repository** button. The selected comparison branch is remembered separately for each repository in the workspace.
 
+### Folder hierarchy
+
+Use **View as Tree** in the **Changed Files** toolbar to group files into collapsible folders in both sections. Use **View as List** to return to the flat list with folder paths beside filenames. The flat list is the default; your choice is remembered for the workspace and applies to whichever repository you select. Filters, file counts, and file/diff actions work in either layout.
+
 ### File filters
 
 Type glob patterns directly into the **files to include** and **files to exclude** text fields at the top of the Branch Diffy sidebar, like VS Code Search. The changed-file list updates as you type:
@@ -89,7 +93,7 @@ Open this folder in VS Code and press **F5** to start an Extension Development H
 
 `npm run test:vscode` also runs a smoke test in an isolated VS Code window. It downloads VS Code 1.95.3 by default; set `VSCODE_EXECUTABLE_PATH` to use an existing VS Code executable instead. Unit/integration tests in `npm test` use real temporary Git repositories and a mocked VS Code UI.
 
-Set `BRANCH_DIFFY_TEST_FILTERS_ONLY=1` when running the smoke test to check only the filter inputs and default pane sizing, independently of native editor-marker tests.
+Set `BRANCH_DIFFY_TEST_FILTERS_ONLY=1` when running the smoke test to check only the filter inputs, folder/list toggle, and default pane sizing, independently of native editor-marker tests.
 
 On Windows PowerShell, use `npm.cmd` instead of `npm` if script execution is restricted. VS Code API types are pinned to 1.95.0 to catch accidental use of newer APIs; keep the real-editor smoke test as the runtime compatibility check.
 
