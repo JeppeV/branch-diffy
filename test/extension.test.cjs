@@ -342,8 +342,9 @@ test('filters both sections by glob without changing branch markers or Explorer 
   const { Git } = require('../dist/git');
   const compare = t.mock.method(Git.prototype, 'compare');
   assert.deepEqual(h.filters.messages[0], { type: 'state', include: '', exclude: '', focus: undefined });
+  assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (3)', 'Unstaged changes (3)']);
   await h.editFilter('exclude', ' *.md ');
-  assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (1)', 'Unstaged changes (1)']);
+  assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (showing 1/3)', 'Unstaged changes (showing 1/3)']);
   assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts', 'src/local.ts']);
   assert.equal(h.view.badge.value, 2);
   assert.equal(h.view.badge.tooltip, '1 committed changes, 1 unstaged changes');
@@ -357,19 +358,47 @@ test('filters both sections by glob without changing branch markers or Explorer 
 
   await h.run('refresh');
   assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts', 'src/local.ts']);
+  assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (showing 1/3)', 'Unstaged changes (showing 1/3)']);
   await h.editFilter('include', '*.md');
   assert.equal(h.view.badge.value, 0, 'Exclusions override includes');
   assert.equal(h.sections().length, 1, 'An empty filtered unstaged section is hidden');
+  assert.equal(h.sections()[0].label, 'Committed changes (showing 0/3)');
   assert.match(h.items()[0].label, /match the current filters/);
 
   await h.run('clearFileFilters');
   assert.deepEqual(h.filters.messages.at(-1), { type: 'state', include: '', exclude: '', focus: undefined });
   assert.equal(h.view.badge.value, 6);
+  assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (3)', 'Unstaged changes (3)']);
   assert.equal(h.view.message, undefined);
   assert.equal(h.contexts.get('branchDiffy.filesFiltered'), false);
   assert.equal(h.state.get('filesToInclude'), '');
   assert.equal(h.state.get('filesToExclude'), '');
   assert.deepEqual(h.errors, []);
+});
+
+test('shows per-section filtered totals even when every file matches, and updates totals after refresh', async (t) => {
+  const repo = fixture(t);
+  repo.write('base.txt', 'base\n'); repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('README.md', 'docs\n');
+  repo.write('src/one.ts', 'one\n');
+  repo.write('src/two.ts', 'two\n');
+  repo.commit('feature');
+  repo.write('local.md', 'local docs\n');
+  repo.write('local.ts', 'local code\n');
+  const h = await harness(t, [repository(repo)], { state: { filesToInclude: '**' } });
+  const labels = () => h.sections().map((section) => section.label);
+  assert.deepEqual(labels(), ['Committed changes (showing 3/3)', 'Unstaged changes (showing 2/2)']);
+  await h.editFilter('include', '*.ts');
+  assert.deepEqual(labels(), ['Committed changes (showing 2/3)', 'Unstaged changes (showing 1/2)']);
+  repo.write('another.ts', 'another local file\n');
+  await h.run('refresh');
+  assert.deepEqual(labels(), ['Committed changes (showing 2/3)', 'Unstaged changes (showing 2/3)']);
+  await h.editFilter('include', '[');
+  assert.deepEqual(labels(), ['Committed changes (showing 2/3)', 'Unstaged changes (showing 2/3)'],
+    'Invalid input keeps counts for the last applied filter');
+  await h.editFilter('include', '');
+  assert.deepEqual(labels(), ['Committed changes (3)', 'Unstaged changes (3)']);
 });
 
 test('restores workspace filters, rejects invalid edits inline, and clears individual filters with empty input', async (t) => {
@@ -384,6 +413,7 @@ test('restores workspace filters, rejects invalid edits inline, and clears indiv
     state: { filesToInclude: '*.ts', filesToExclude: '*.test.ts' },
   });
   assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts']);
+  assert.equal(h.sections()[0].label, 'Committed changes (showing 1/3)');
   assert.equal(h.contexts.get('branchDiffy.filesFiltered'), true);
   assert.deepEqual(h.filters.messages[0], { type: 'state', include: '*.ts', exclude: '*.test.ts', focus: undefined });
   await h.editFilter('exclude', '*.{md');
@@ -458,6 +488,7 @@ test('keeps workspace filters when switching repositories and preserves the repo
   const second = repository(two);
   const h = await harness(t, [repository(one), second], { state: { filesToExclude: '*.md' } });
   assert.equal(h.view.message, path.basename(one.root));
+  assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (showing 0/0)', 'Unstaged changes (showing 1/2)']);
   assert.deepEqual(h.children(h.sections()[1]).map((item) => item.change.path), ['file.ts']);
   h.select((choices) => choices.find((choice) => choice.repository === second));
   await h.run('selectRepository');

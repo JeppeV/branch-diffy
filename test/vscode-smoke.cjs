@@ -69,10 +69,10 @@ async function testFileFilters() {
   await waitFor(() => inputs(`document.activeElement.id === 'include'`), 'The include command focuses its inline field');
   await enterFilter('include', './added.txt');
   await waitFor(() => workbench(`
-    [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Committed changes (1)'))
+    [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Committed changes (showing 1/'))
       && [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('added.txt'))
       && ![...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('deleted.txt'))
-  `), 'The rendered tree supports root-relative inclusion filters');
+  `), 'The rendered tree supports root-relative inclusion filters with visible/total counts');
   await workbench(`(() => {
     const clear = [...document.querySelectorAll('.action-label')].find(element =>
       element.getAttribute('aria-label')?.startsWith('Clear File Filters'));

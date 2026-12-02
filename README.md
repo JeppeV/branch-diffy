@@ -33,6 +33,8 @@ An empty include filter includes everything; exclusions always win. Both section
 
 Filters are remembered for the workspace and apply to whichever repository you select. They only affect this view, not editor markers, Explorer decorations, Git ignore rules, or VS Code's Search settings.
 
+While a filter is active, section counts show the visible and total files, for example **Committed changes (showing 5/11)**. Clearing both filters restores the normal count.
+
 ### Native editor markers
 
 Branch Diffy starts automatically after VS Code finishes starting, without needing to open its sidebar, and enables native, theme-aware gutter markers for the selected repository: green for added lines, blue for modified lines, and red for deleted lines. Click a marker to see VS Code's inline change preview. Renamed files compare against their original path at the merge base.

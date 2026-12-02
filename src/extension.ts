@@ -53,8 +53,10 @@ class SectionItem extends vscode.TreeItem {
     section: Section,
     count: number,
     readonly children: (ChangeItem | MessageItem)[],
+    totalCount?: number,
   ) {
-    super(`${section === 'committed' ? 'Committed changes' : 'Unstaged changes'} (${count})`, vscode.TreeItemCollapsibleState.Expanded);
+    const countLabel = totalCount === undefined ? String(count) : `showing ${count}/${totalCount}`;
+    super(`${section === 'committed' ? 'Committed changes' : 'Unstaged changes'} (${countLabel})`, vscode.TreeItemCollapsibleState.Expanded);
     this.id = `${root.toString()}:${section}`;
   }
 }
@@ -306,6 +308,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     const { root, committed, unstaged, emptyMessage } = this.changes;
     const visibleCommitted = committed.filter((item) => this.matchesFile(item.change.path));
     const visibleUnstaged = unstaged.filter((item) => this.matchesFile(item.change.path));
+    const filtered = !!(this.filters.include || this.filters.exclude);
     const allHidden = !visibleCommitted.length && !visibleUnstaged.length && (committed.length || unstaged.length);
     const committedMessage = allHidden ? 'No files match the current filters.'
       : committed.length ? 'No committed files match the current filters.' : emptyMessage;
@@ -315,8 +318,9 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     };
     this.setItems([
       new SectionItem(root, 'committed', visibleCommitted.length, visibleCommitted.length ? visibleCommitted
-        : [new MessageItem(committedMessage)]),
-      ...(visibleUnstaged.length ? [new SectionItem(root, 'unstaged', visibleUnstaged.length, visibleUnstaged)] : []),
+        : [new MessageItem(committedMessage)], filtered ? committed.length : undefined),
+      ...(visibleUnstaged.length ? [new SectionItem(root, 'unstaged', visibleUnstaged.length, visibleUnstaged,
+        filtered ? unstaged.length : undefined)] : []),
     ]);
   }
 
