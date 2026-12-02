@@ -103,7 +103,7 @@ On Windows PowerShell, use `npm.cmd` instead of `npm` if script execution is res
 
 ```sh
 npm run package
-code --install-extension branch-diffy-0.1.0.vsix
+code --install-extension branch-diffy-0.2.0.vsix
 ```
 
 Alternatively use **Extensions: Install from VSIX…** in VS Code. Packaging does not publish the extension.

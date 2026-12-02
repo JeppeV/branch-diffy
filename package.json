@@ -2,7 +2,7 @@
   "name": "branch-diffy",
   "displayName": "Branch Diffy",
   "description": "Review PR-style Git changes from the merge base with a changed-files sidebar, native gutter markers, and separate unstaged changes.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "publisher": "JeppeVinberg",
   "license": "MIT",
   "engines": {
