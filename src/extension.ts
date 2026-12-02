@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { BranchFileDecorations } from './decorations';
+import { BranchFileDecorations, ChangedFileDecorations, changeStatusUri } from './decorations';
 import { createFileFilter, FileFilters } from './fileFilters';
 import { FileFiltersView } from './filterView';
 import { branchLabel, Change, Git, MissingReferenceError, UnstagedChange } from './git';
@@ -11,8 +11,6 @@ import { statusInfo } from './status';
 
 type Section = 'committed' | 'unstaged';
 type FileLayout = 'list' | 'tree';
-
-const statusScheme = 'branch-diffy-status';
 
 class ChangeItem extends vscode.TreeItem {
   constructor(
@@ -28,7 +26,7 @@ class ChangeItem extends vscode.TreeItem {
     this.id = `${root.toString()}:${section}:${change.path}`;
     this.contextValue = 'branchDiffy.change';
     // Use a dedicated URI so branch badges cannot override normal Explorer/SCM decorations.
-    this.resourceUri = vscode.Uri.from({ scheme: statusScheme, path: `/${change.path}`, query: change.status });
+    this.resourceUri = changeStatusUri(root, section, change.path, change.status);
     this.iconPath = vscode.ThemeIcon.File;
     this.description = path.posix.dirname(change.path) === '.' ? '' : path.posix.dirname(change.path);
     const name = statusInfo[change.status].label;
@@ -55,7 +53,7 @@ class FolderItem extends vscode.TreeItem {
     super(path.posix.basename(folderPath), vscode.TreeItemCollapsibleState.Expanded);
     this.id = `folder:${root.toString()}:${section}:${folderPath}`;
     this.contextValue = 'branchDiffy.folder';
-    this.iconPath = new vscode.ThemeIcon('folder');
+    this.resourceUri = changeStatusUri(root, section, folderPath);
     this.tooltip = folderPath;
   }
 }
@@ -83,6 +81,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
   private readonly repositoryListeners = new Map<Repository, vscode.Disposable>();
   private readonly view: vscode.TreeView<Item>;
   private readonly markers: BranchMarkers;
+  private readonly fileDecorations: ChangedFileDecorations;
   private readonly explorerDecorations: BranchFileDecorations;
   private readonly markersStatus: vscode.StatusBarItem;
   private repository: Repository | undefined;
@@ -115,6 +114,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     });
     this.view = vscode.window.createTreeView('branchDiffy.files', { treeDataProvider: this, showCollapseAll: false });
     this.markers = new BranchMarkers(git, output, context.workspaceState.get<boolean>('markersEnabled') ?? true);
+    this.fileDecorations = new ChangedFileDecorations();
     this.explorerDecorations = new BranchFileDecorations(this.markers.enabled);
     this.markersStatus = vscode.window.createStatusBarItem('branchDiffy.markers', vscode.StatusBarAlignment.Left, 99);
     this.markersStatus.name = 'Branch Diffy Markers';
@@ -128,6 +128,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       this.filterView,
       vscode.window.registerWebviewViewProvider('branchDiffy.filters', this.filterView),
       this.markers,
+      this.fileDecorations,
       this.explorerDecorations,
       this.markersStatus,
       this.changed,
@@ -216,6 +217,19 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
   }
 
   private setItems(items: Item[]): void {
+    const files: { uri: vscode.Uri; status: UnstagedChange['status'] }[] = [];
+    const pending = [...items];
+    while (pending.length) {
+      const item = pending.pop();
+      if (item instanceof SectionItem || item instanceof FolderItem) {
+        for (const child of item.children) {
+          pending.push(child);
+        }
+      } else if (item instanceof ChangeItem && item.resourceUri) {
+        files.push({ uri: item.resourceUri, status: item.change.status });
+      }
+    }
+    this.fileDecorations.update(files);
     this.items = items;
     this.changed.fire(undefined);
   }
@@ -554,16 +568,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     context.subscriptions.push(
       snapshots,
       vscode.workspace.registerFileSystemProvider(snapshotScheme, snapshots, { isReadonly: true, isCaseSensitive: true }),
-      vscode.window.registerFileDecorationProvider({
-        provideFileDecoration(uri) {
-          if (uri.scheme !== statusScheme) {
-            return undefined;
-          }
-          const status = uri.query as UnstagedChange['status'];
-          const info = statusInfo[status];
-          return info ? { badge: status, tooltip: info.label, color: new vscode.ThemeColor(info.color) } : undefined;
-        },
-      }),
       new BranchDiffyView(context, api, git, snapshots, output),
     );
   } catch (error) {

@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use native Explorer-style folder arrows and inherited change colors/indicators in the folder tree, without explicit folder icons.
 - Toggle changed files between a flat list and a collapsible folder tree, with the layout remembered per workspace.
 - Default File Filters to the minimum pane height and give Changed Files the remaining sidebar space.
 - Show visible/total file counts in each changed-file section while a file filter is active.

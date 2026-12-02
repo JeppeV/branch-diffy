@@ -101,6 +101,26 @@ async function testFileFilters() {
 }
 
 async function testFolderHierarchy() {
+  await vscode.workspace.getConfiguration('explorer').update('compactFolders', false, vscode.ConfigurationTarget.Global);
+  await vscode.commands.executeCommand('revealInExplorer', vscode.Uri.joinPath(
+    vscode.Uri.file(process.env.BRANCH_DIFFY_TEST_ROOT), 'added.txt'));
+  const explorerFolders = () => workbench(`(() => {
+    const labels = [...document.querySelectorAll('.explorer-viewlet .label-name')];
+    return Object.fromEntries(['z-native-parent', 'z-native-deletions'].map(name => {
+      const label = labels.find(label => label.textContent === name);
+      const iconLabel = label?.closest('.monaco-icon-label');
+      return [name, label ? {
+        color: getComputedStyle(label).color,
+        badge: getComputedStyle(iconLabel, '::after').content,
+      } : null];
+    }));
+  })()`);
+  await waitFor(async () => {
+    const folders = await explorerFolders();
+    return folders['z-native-parent'] && folders['z-native-deletions']
+      && !['none', 'normal', '""'].includes(folders['z-native-parent'].badge);
+  }, 'Explorer provides native modified/deleted-folder decoration references');
+  const reference = await explorerFolders();
   await vscode.commands.executeCommand('branchDiffy.files.focus');
   await vscode.commands.executeCommand('branchDiffy.refresh');
   const rows = () => workbench(`(() => {
@@ -111,6 +131,11 @@ async function testFolderHierarchy() {
       description: row.querySelector('.label-description')?.textContent ?? '',
       level: Number(row.getAttribute('aria-level')),
       expanded: row.getAttribute('aria-expanded'),
+      color: getComputedStyle(row.querySelector('.label-name')).color,
+      badge: getComputedStyle(row.querySelector('.monaco-icon-label'), '::after').content,
+      folderIcon: !!row.querySelector('.codicon-folder, .codicon-folder-opened'),
+      arrowCollapsed: row.querySelector('.monaco-tl-twistie')?.classList.contains('collapsed'),
+      arrowTransform: getComputedStyle(row.querySelector('.monaco-tl-twistie'), '::before').transform,
     }));
   })()`);
   const toolbar = (title, click = false) => workbench(`(() => {
@@ -131,6 +156,16 @@ async function testFolderHierarchy() {
       && ['branch-nested.txt', 'native-nested.txt'].every(name =>
         rendered.some(row => row.name === name && row.level === 4 && !row.description));
   }, 'Both sections render collapsible folders and nested files without repeating parent paths');
+  await waitFor(async () => {
+    const rendered = await rows();
+    return ['z-branch-parent', 'z-branch-child', 'z-native-parent', 'z-native-child'].every(name =>
+      rendered.some(row => row.name === name && row.color === reference['z-native-parent'].color
+        && row.badge === reference['z-native-parent'].badge && !row.folderIcon && !row.arrowCollapsed
+        && row.arrowTransform === 'none'))
+      && ['z-branch-deletions', 'z-native-deletions'].every(name =>
+        rendered.some(row => row.name === name && row.color === reference['z-native-deletions'].color
+          && ['none', 'normal', '""'].includes(row.badge)));
+  }, 'Sidebar ancestor colors and indicators match Explorer, without folder glyphs or deletion propagation');
   await waitFor(() => toolbar('View as List'), 'Tree layout offers the list toolbar button');
   assert.equal(await toolbar('View as Tree'), false);
 
@@ -143,13 +178,47 @@ async function testFolderHierarchy() {
   await toggleFolder();
   await waitFor(async () => {
     const rendered = await rows();
-    return rendered.some(row => row.name === 'z-branch-parent' && row.expanded === 'false')
+    return rendered.some(row => row.name === 'z-branch-parent' && row.expanded === 'false'
+      && row.arrowCollapsed && row.arrowTransform !== 'none'
+      && row.badge === reference['z-native-parent'].badge)
       && !rendered.some(row => row.name === 'branch-nested.txt')
       && rendered.some(row => row.name === 'native-nested.txt');
   }, 'Collapsing a committed folder hides only its descendants');
   await toggleFolder();
   await waitFor(async () => (await rows()).some(row => row.name === 'branch-nested.txt'),
     'Expanding the folder restores its files');
+
+  await vscode.commands.executeCommand('branchDiffy.excludeFiles');
+  await waitFor(() => workbench(`!!document.getElementById('exclude')`, 'filters'), 'The exclude field is ready');
+  await workbench(`(() => {
+    const input = document.getElementById('exclude');
+    input.value = 'native-nested.txt';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`, 'filters');
+  await waitFor(async () => {
+    const rendered = await rows();
+    const local = rendered.find(row => row.name === 'untracked-nested.txt');
+    return local && !rendered.some(row => row.name === 'native-nested.txt')
+      && local.color !== reference['z-native-parent'].color
+      && rendered.some(row => row.name === 'z-native-parent' && row.color === local.color)
+      && rendered.some(row => row.name === 'z-branch-parent' && row.color === reference['z-native-parent'].color);
+  }, 'Filtered-out modifications stop coloring ancestors while visible untracked files still propagate');
+  await vscode.commands.executeCommand('branchDiffy.clearFileFilters');
+  await waitFor(async () => (await rows()).some(row => row.name === 'z-native-parent'
+    && row.color === reference['z-native-parent'].color), 'Clearing filters restores the original folder color');
+
+  const explorer = vscode.workspace.getConfiguration('explorer');
+  await explorer.update('decorations.colors', false, vscode.ConfigurationTarget.Global);
+  await explorer.update('decorations.badges', false, vscode.ConfigurationTarget.Global);
+  await waitFor(async () => (await rows()).some(row => row.name === 'z-native-parent'
+    && row.color !== reference['z-native-parent'].color && ['none', 'normal', '""'].includes(row.badge)),
+  'Sidebar folders honor Explorer color and badge settings');
+  await explorer.update('decorations.colors', true, vscode.ConfigurationTarget.Global);
+  await explorer.update('decorations.badges', true, vscode.ConfigurationTarget.Global);
+  await waitFor(async () => (await rows()).some(row => row.name === 'z-native-parent'
+    && row.color === reference['z-native-parent'].color && row.badge === reference['z-native-parent'].badge),
+  'Re-enabling Explorer decorations restores sidebar folder colors and indicators');
   assert.equal(await toolbar('View as List', true), true);
   await waitFor(async () => {
     const rendered = await rows();

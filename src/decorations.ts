@@ -1,6 +1,6 @@
 import * as path from 'node:path';
 import * as vscode from 'vscode';
-import { Change } from './git';
+import { Change, UnstagedChange } from './git';
 import { statusInfo } from './status';
 
 interface BranchDecorationBaseline {
@@ -12,7 +12,58 @@ interface BranchDecorationBaseline {
 
 interface DecoratedFile {
   readonly uri: vscode.Uri;
-  readonly status: Change['status'];
+  readonly status: UnstagedChange['status'];
+}
+
+const statusScheme = 'branch-diffy-status';
+
+/** Separate path hierarchies keep native folder propagation scoped to each repository and section. */
+export function changeStatusUri(root: vscode.Uri, section: 'committed' | 'unstaged', filePath: string, status?: UnstagedChange['status']): vscode.Uri {
+  return vscode.Uri.from({
+    scheme: statusScheme,
+    path: `/${encodeURIComponent(root.toString())}/${section}/${filePath}`,
+    // A deleted file and its replacement folder can coexist at the same path.
+    query: status,
+  });
+}
+
+/** Let VS Code apply Explorer's folder colors and change indicators to visible sidebar files. */
+export class ChangedFileDecorations implements vscode.FileDecorationProvider, vscode.Disposable {
+  private readonly changed = new vscode.EventEmitter<vscode.Uri[]>();
+  readonly onDidChangeFileDecorations = this.changed.event;
+  private readonly registration = vscode.window.registerFileDecorationProvider(this);
+  private files = new Map<string, DecoratedFile>();
+
+  update(files: readonly DecoratedFile[]): void {
+    const next = new Map(files.map((file) => [file.uri.toString(), file]));
+    if (next.size === this.files.size && [...next].every(([key, file]) => this.files.get(key)?.status === file.status)) {
+      return;
+    }
+    const affected = new Map([...this.files, ...next]);
+    this.files = next;
+    // Prime collapsed folders too, and clear inherited colors for removed/filtered files.
+    this.changed.fire([...affected.values()].map((file) => file.uri));
+  }
+
+  provideFileDecoration(uri: vscode.Uri): vscode.FileDecoration | undefined {
+    const file = uri.scheme === statusScheme ? this.files.get(uri.toString()) : undefined;
+    if (!file) {
+      return undefined;
+    }
+    const info = statusInfo[file.status];
+    return {
+      badge: file.status,
+      tooltip: info.label,
+      color: new vscode.ThemeColor(info.color),
+      propagate: file.status !== 'D',
+    };
+  }
+
+  dispose(): void {
+    this.files.clear();
+    this.registration.dispose();
+    this.changed.dispose();
+  }
 }
 
 function fileKey(uri: vscode.Uri): string {

@@ -23,6 +23,8 @@ The view refreshes when Git reports repository changes, when it becomes visible,
 
 Use **View as Tree** in the **Changed Files** toolbar to group files into collapsible folders in both sections. Use **View as List** to return to the flat list with folder paths beside filenames. The flat list is the default; your choice is remembered for the workspace and applies to whichever repository you select. Filters, file counts, and file/diff actions work in either layout.
 
+Folders use Explorer's native expand/collapse arrows and inherit theme-aware colors and change indicators from their visible descendants. As in Explorer, deletions do not highlight parent folders. Each section is decorated independently, and Explorer's decoration color/badge settings apply.
+
 ### File filters
 
 Type glob patterns directly into the **files to include** and **files to exclude** text fields at the top of the Branch Diffy sidebar, like VS Code Search. The changed-file list updates as you type:

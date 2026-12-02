@@ -312,7 +312,9 @@ test('toggles both sections between a flat list and sorted folders without rerun
   assert.deepEqual(committed.map((item) => item.label), ['docs', 'src', 'a.txt']);
   const src = committed[1];
   assert.equal(src.collapsibleState, 2);
-  assert.equal(src.iconPath.id, 'folder');
+  assert.equal(src.iconPath, undefined, 'Folders use native expand/collapse arrows, not explicit icons');
+  assert.equal(src.resourceUri.scheme, 'branch-diffy-status');
+  assert.equal(h.decorations.provideFileDecoration(src.resourceUri), undefined, 'VS Code derives folder decorations from descendants');
   assert.equal(src.contextValue, 'branchDiffy.folder');
   assert.equal(src.command, undefined);
   assert.deepEqual(h.children(src).map((item) => item.label), ['nested', 'a.ts', 'z.ts']);
@@ -322,6 +324,7 @@ test('toggles both sections between a flat list and sorted folders without rerun
   const unstagedSrc = h.children(h.sections()[1])[0];
   assert.equal(unstagedSrc.label, 'src');
   assert.notEqual(src.id, unstagedSrc.id, 'The same folder in each section has a distinct identity');
+  assert.notEqual(src.resourceUri.path, unstagedSrc.resourceUri.path, 'Folder colors cannot propagate across sections');
   const tree = h.items();
   assert.equal(tree.length, flat.length);
   assert.equal(h.view.badge.value, flat.length, 'Folders do not inflate file counts');
@@ -393,6 +396,10 @@ test('tree layout preserves deleted and renamed paths, file-to-folder replacemen
   const roots = h.children(h.sections()[0]);
   assert.deepEqual(roots.map((item) => item.label), ['gone', 'new folder', 'replaced', 'replaced']);
   assert.notEqual(roots[2].id, roots[3].id, 'A deleted file and its replacement folder have distinct IDs');
+  assert.equal(roots[2].resourceUri.path, roots[3].resourceUri.path);
+  assert.notEqual(roots[2].resourceUri.toString(), roots[3].resourceUri.toString());
+  assert.equal(h.decorations.provideFileDecoration(roots[2].resourceUri), undefined, 'A folder does not inherit the deleted file badge at its own path');
+  assert.equal(h.decorations.provideFileDecoration(roots[3].resourceUri).propagate, false);
   assert.equal(h.children(roots[0])[0].change.path, 'gone/deleted.txt', 'Deleted folders do not need to exist on disk');
   assert.ok(!roots.some((item) => item.label === 'old'), 'Renames appear under the destination folder');
   const renamed = h.items().find((item) => item.change.status === 'R');
@@ -432,11 +439,59 @@ test('allows choosing a layout before opening a repository and keeps it when swi
   await nextRefresh(h, () => { h.api.repositories = [first, second]; h.opened.fire(first); });
   assert.equal(h.children(h.sections()[1])[0].label, 'src');
   const firstFolderId = h.children(h.sections()[1])[0].id;
+  const firstFolderUri = h.children(h.sections()[1])[0].resourceUri;
+  const firstFileUri = h.items().find((item) => item.change)?.resourceUri;
   h.select((choices) => choices.find((choice) => choice.repository === second));
   await h.run('selectRepository');
   assert.equal(h.children(h.sections()[1])[0].label, 'src');
   assert.notEqual(h.children(h.sections()[1])[0].id, firstFolderId, 'Folder IDs include the repository');
+  assert.notEqual(h.children(h.sections()[1])[0].resourceUri.path, firstFolderUri.path, 'Folder decorations are repository-scoped');
+  assert.equal(h.decorations.provideFileDecoration(firstFileUri), undefined, 'The old repository no longer contributes folder colors');
   assert.equal(h.contexts.get('branchDiffy.treeView'), true);
+  assert.deepEqual(h.errors, []);
+});
+
+test('primes native sidebar folder colors and clears stale decorations after filtering, status changes, and repository closure', async (t) => {
+  const repo = fixture(t);
+  repo.write('src/nested/shared.txt', 'before\n'); repo.commit('base');
+  repo.git('checkout', '-b', 'feature');
+  repo.write('src/nested/shared.txt', 'committed\n'); repo.commit('feature');
+  repo.write('src/nested/shared.txt', 'local\n');
+  repo.write('src/local.txt', 'untracked\n');
+  const tracked = repository(repo);
+  const h = await harness(t, [tracked], { state: { fileLayout: 'tree', markersEnabled: false } });
+  const shared = h.items().filter((item) => item.change?.path === 'src/nested/shared.txt');
+  assert.equal(shared.length, 2);
+  assert.notEqual(shared[0].resourceUri.path, shared[1].resourceUri.path);
+  for (const item of h.items()) {
+    const decoration = h.decorations.provideFileDecoration(item.resourceUri);
+    assert.equal(decoration.propagate, true, 'Sidebar propagation is independent of the marker toggle');
+  }
+  const events = [];
+  h.decorations.onDidChangeFileDecorations((uris) => events.push(uris));
+  await h.run('refresh');
+  assert.equal(events.length, 0, 'Unchanged resources reuse native decorations');
+  await h.editFilter('exclude', 'shared.txt');
+  assert.ok(shared.every((item) => events.at(-1).some((uri) => uri.toString() === item.resourceUri.toString())),
+    'Hidden files are explicitly invalidated so their inherited colors disappear even in collapsed folders');
+  assert.ok(shared.every((item) => h.decorations.provideFileDecoration(item.resourceUri) === undefined));
+  const local = h.items().find((item) => item.change);
+  assert.equal(h.decorations.provideFileDecoration(local.resourceUri).badge, 'U');
+  await h.run('clearFileFilters');
+  assert.ok(shared.every((item) => h.decorations.provideFileDecoration(item.resourceUri)?.propagate));
+
+  fs.unlinkSync(path.join(repo.root, 'src/nested/shared.txt'));
+  await h.run('refresh');
+  const deleted = h.items().find((item) => item.section === 'unstaged' && item.change?.status === 'D');
+  assert.equal(h.decorations.provideFileDecoration(deleted.resourceUri).propagate, false);
+  assert.equal(h.decorations.provideFileDecoration(shared[1].resourceUri), undefined, 'Old status URIs cannot keep coloring a parent folder');
+  assert.ok(events.at(-1).some((uri) => uri.toString() === deleted.resourceUri.toString()),
+    'Changed and unopened resources are explicitly supplied to VS Code for folder propagation');
+  assert.equal(h.decorations.provideFileDecoration(shared[0].resourceUri).badge, 'M', 'The committed section keeps its independent status');
+  await nextRefresh(h, () => { h.api.repositories = []; h.closed.fire(tracked); });
+  assert.equal(h.decorations.provideFileDecoration(shared[0].resourceUri), undefined);
+  assert.equal(h.decorations.provideFileDecoration(deleted.resourceUri), undefined);
+  assert.equal(h.decorations.provideFileDecoration(local.resourceUri), undefined);
   assert.deepEqual(h.errors, []);
 });
 
@@ -812,6 +867,9 @@ test('matches every committed status badge and color and invalidates decorations
     root: Uri.file(repo.root), baseName: 'main', repositoryRoots: [],
     changes: Object.keys(colors).map((status) => ({ status, path: `${status}.txt` })),
   };
+  h.decorations.update(baseline.changes.map((change) => ({
+    uri: Uri.from({ scheme: 'branch-diffy-status', path: `/${change.path}`, query: change.status }), status: change.status,
+  })));
   h.explorerDecorations.update(baseline);
   for (const [status, color] of Object.entries(colors)) {
     const decoration = explorerDecoration(h, repo, `${status}.txt`);
@@ -820,6 +878,7 @@ test('matches every committed status badge and color and invalidates decorations
     assert.equal(decoration.color.id, sidebar.color.id, status);
     assert.equal(decoration.badge, status);
     assert.equal(decoration.propagate, status !== 'D', 'Deletion decorations stay on the file, like native Git');
+    assert.equal(sidebar.propagate, decoration.propagate, 'Sidebar folders use the same propagation rules as Explorer');
     assert.match(decoration.tooltip, new RegExp(`^${sidebar.tooltip} between`));
   }
   const events = [];

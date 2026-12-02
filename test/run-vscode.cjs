@@ -51,6 +51,7 @@ async function main() {
     fs.unlinkSync(path.join(repo.root, 'local-deleted.txt'));
     fs.unlinkSync(path.join(repo.root, 'z-native-deletions/deleted.txt'));
     repo.write('untracked.txt', 'untracked\n');
+    repo.write('z-native-parent/z-native-child/untracked-nested.txt', 'untracked nested\n');
     repo.write('z-native-parent/z-native-child/native-nested.txt', 'after\n');
     const debugPort = await availablePort();
     await runTests({
