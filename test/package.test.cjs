@@ -15,7 +15,8 @@ test('uses the Branch Diffy identity throughout the extension manifest', () => {
     { id: 'branchDiffy', title: 'Branch Diffy', icon: 'media/branch-diffy.svg' },
   ]);
   assert.deepEqual(manifest.contributes.views.branchDiffy, [
-    { id: 'branchDiffy.files', name: 'Changed Files', contextualTitle: 'Branch Diffy' },
+    { id: 'branchDiffy.filters', name: 'File Filters', type: 'webview', contextualTitle: 'Branch Diffy', initialSize: 1 },
+    { id: 'branchDiffy.files', name: 'Changed Files', contextualTitle: 'Branch Diffy', initialSize: 4 },
   ]);
   for (const command of manifest.contributes.commands) {
     assert.ok(command.command.startsWith('branchDiffy.'));
@@ -30,6 +31,7 @@ test('packages only runtime files, assets, and public release documentation', as
   const required = [
     'package.json', 'README.md', 'CHANGELOG.md', 'LICENSE',
     manifest.main.replace(/^\.\//, ''),
+    'media/fileFilters.js', 'media/fileFilters.css', 'dist/filterView.js',
     ...manifest.contributes.viewsContainers.activitybar.map((container) => container.icon),
   ];
   if (manifest.icon) {
@@ -40,7 +42,7 @@ test('packages only runtime files, assets, and public release documentation', as
   }
   const publicFiles = new Set(['package.json', 'README.md', 'CHANGELOG.md', 'LICENSE']);
   for (const file of files) {
-    assert.ok(publicFiles.has(file) || /^dist\/[^/]+\.js$/.test(file) || /^media\/[^/]+\.(svg|png)$/.test(file),
+    assert.ok(publicFiles.has(file) || /^dist\/[^/]+\.js$/.test(file) || /^media\/[^/]+\.(svg|png|js|css)$/.test(file),
       `Unexpected packaged file: ${file}`);
   }
 });
@@ -49,14 +51,16 @@ test('pins API types to the minimum supported VS Code version', () => {
   assert.equal(manifest.devDependencies['@types/vscode'], manifest.engines.vscode.replace(/^\^/, ''));
 });
 
-test('contributes discoverable file filter commands and a conditional clear button', () => {
+test('contributes top-of-sidebar filter inputs and a conditional clear button', () => {
   const commands = manifest.contributes.commands.map((command) => command.command);
   for (const command of ['filterFiles', 'includeFiles', 'excludeFiles', 'clearFileFilters']) {
     assert.ok(commands.includes(`branchDiffy.${command}`));
   }
   const actions = manifest.contributes.menus['view/title'];
-  assert.ok(actions.some((action) => action.command === 'branchDiffy.filterFiles' && action.group.startsWith('navigation')));
-  assert.ok(actions.some((action) => action.command === 'branchDiffy.clearFileFilters' && action.when.includes('branchDiffy.filesFiltered')));
+  assert.equal(manifest.contributes.views.branchDiffy[0].id, 'branchDiffy.filters');
+  assert.equal(manifest.contributes.views.branchDiffy[0].type, 'webview');
+  assert.ok(actions.some((action) => action.command === 'branchDiffy.clearFileFilters'
+    && action.when === 'view == branchDiffy.filters && branchDiffy.filesFiltered'));
 });
 
 test('keeps release metadata consistent with the lockfile and changelog', () => {

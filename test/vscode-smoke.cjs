@@ -6,9 +6,9 @@ const vscode = require('vscode');
 const manifest = require('../package.json');
 const { indexSnapshotUri, snapshotUri } = require('../dist/snapshots');
 
-async function workbench(expression) {
+async function workbench(expression, frame = 'workbench') {
   const { stdout } = await promisify(execFile)(process.env.BRANCH_DIFFY_TEST_NODE, [
-    path.join(__dirname, 'vscode-renderer.cjs'), process.env.BRANCH_DIFFY_TEST_DEBUG_PORT, expression,
+    path.join(__dirname, 'vscode-renderer.cjs'), process.env.BRANCH_DIFFY_TEST_DEBUG_PORT, expression, frame,
   ], { windowsHide: true, timeout: 10000 });
   return JSON.parse(stdout);
 }
@@ -31,42 +31,43 @@ async function testFileFilters() {
   await vscode.commands.executeCommand('branchDiffy.refresh');
   await vscode.commands.executeCommand('list.focusFirst');
   await vscode.commands.executeCommand('list.expand');
-  const inputTitle = (title) => workbench(`
-    [...document.querySelectorAll('.quick-input-title')].some(element => element.textContent === ${JSON.stringify(title)})
-  `);
-  const enterFilter = async (value) => {
-    await workbench(`(() => {
-      const input = document.querySelector('.quick-input-widget input[type="text"]');
+  const inputs = (expression) => workbench(expression, 'filters');
+  const enterFilter = async (filter, value) => {
+    assert.equal(await inputs(`(() => {
+      const input = document.getElementById(${JSON.stringify(filter)});
+      input.focus();
       input.value = ${JSON.stringify(value)};
       input.dispatchEvent(new Event('input', { bubbles: true }));
       return true;
-    })()`);
-    await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
+    })()`), true);
   };
-  await workbench(`(() => {
-    const filter = [...document.querySelectorAll('.action-label')].find(element =>
-      element.getAttribute('aria-label')?.startsWith('Filter Files'));
-    if (!filter) { throw new Error('Filter Files button is missing'); }
-    filter.click();
-    return true;
-  })()`);
-  await waitFor(() => inputTitle('Branch Diffy: Filter Files'), 'The native filter button opens a picker');
-  await vscode.commands.executeCommand('workbench.action.quickOpenSelectNext');
-  await vscode.commands.executeCommand('workbench.action.acceptSelectedQuickOpenItem');
-  await waitFor(() => inputTitle('Branch Diffy: Files to exclude'), 'Choosing the exclusion filter opens its native input');
-  await enterFilter('*.txt');
+  await vscode.commands.executeCommand('branchDiffy.excludeFiles');
+  await waitFor(() => inputs(`document.activeElement.id === 'exclude'
+    && document.querySelector('label[for="include"]').textContent === 'files to include'
+    && document.querySelector('label[for="exclude"]').textContent === 'files to exclude'`),
+  'Both text fields appear inline and the exclude command focuses its field');
+  assert.equal(await workbench(`(() => {
+    const titles = [...document.querySelectorAll('.pane-header')];
+    const filters = titles.find(title => title.textContent.includes('File Filters'));
+    const files = titles.find(title => title.textContent.includes('Changed Files'));
+    return !!filters && !!files && filters.getBoundingClientRect().top < files.getBoundingClientRect().top;
+  })()`), true, 'The filter fields are above the native changed-file list');
+  await enterFilter('exclude', '*.txt');
   await waitFor(() => workbench(`
     [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('match the current filters'))
       && ![...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Unstaged changes'))
   `), 'A simple extension glob filters committed and unstaged files in the rendered tree');
-  assert.equal(await workbench(`document.body.textContent.includes('Files to exclude: *.txt')`), true,
-    'Active patterns remain visible above the tree');
+  assert.equal(await inputs(`document.getElementById('exclude').value === '*.txt'`), true);
+  await enterFilter('exclude', '*.{txt');
+  await waitFor(() => inputs(`document.getElementById('exclude').getAttribute('aria-invalid') === 'true'
+    && !document.getElementById('exclude-error').hidden`), 'Invalid patterns show an inline validation error');
   await vscode.commands.executeCommand('branchDiffy.clearFileFilters');
+  await waitFor(() => inputs(`document.getElementById('exclude').value === ''
+    && document.getElementById('exclude-error').hidden`), 'Clearing resets the text fields and inline validation');
 
-  const including = vscode.commands.executeCommand('branchDiffy.includeFiles');
-  await waitFor(() => inputTitle('Branch Diffy: Files to include'), 'The include filter command opens its native input');
-  await enterFilter('./added.txt');
-  await including;
+  await vscode.commands.executeCommand('branchDiffy.includeFiles');
+  await waitFor(() => inputs(`document.activeElement.id === 'include'`), 'The include command focuses its inline field');
+  await enterFilter('include', './added.txt');
   await waitFor(() => workbench(`
     [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Committed changes (1)'))
       && [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('added.txt'))
@@ -83,6 +84,8 @@ async function testFileFilters() {
     [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('deleted.txt'))
       && [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('Unstaged changes'))
   `), 'The native clear button restores both sections');
+  assert.equal(await inputs(`document.getElementById('include').value === ''
+    && document.getElementById('exclude').value === ''`), true, 'The clear action synchronizes both fields');
 }
 
 async function run() {

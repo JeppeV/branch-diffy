@@ -41,7 +41,7 @@ function loadWithVscode(filename, vscode, cache = new Map()) {
   const nodeRequire = createRequire(filename);
   const localRequire = (name) => {
     if (name === 'vscode') { return vscode; }
-    if (name === './snapshots' || name === './markers' || name === './decorations') { return loadWithVscode(nodeRequire.resolve(name), vscode, cache); }
+    if (name === './snapshots' || name === './markers' || name === './decorations' || name === './filterView') { return loadWithVscode(nodeRequire.resolve(name), vscode, cache); }
     return nodeRequire(name);
   };
   const source = fs.readFileSync(filename, 'utf8');
@@ -65,6 +65,7 @@ function repository(repo) {
 async function harness(t, repositories = [], options = {}) {
   const commands = new Map();
   const providers = new Map();
+  const webviewProviders = new Map();
   const state = new Map(Object.entries(options.state ?? {}));
   const contexts = new Map();
   const sourceControls = [];
@@ -84,7 +85,6 @@ async function harness(t, repositories = [], options = {}) {
   let view;
   const decorationProviders = [];
   let pick = () => undefined;
-  let input = () => undefined;
   const vscode = {
     Disposable, EventEmitter, Uri,
     TreeItem: class { constructor(label, state) { this.label = label; this.collapsibleState = state; } },
@@ -136,12 +136,15 @@ async function harness(t, repositories = [], options = {}) {
         };
         return view;
       },
+      registerWebviewViewProvider: (id, provider) => {
+        webviewProviders.set(id, provider);
+        return new Disposable(() => webviewProviders.delete(id));
+      },
       registerFileDecorationProvider: (provider) => {
         decorationProviders.push(provider);
         return new Disposable(() => decorationProviders.splice(decorationProviders.indexOf(provider), 1));
       },
       showQuickPick: async (choices) => pick(choices),
-      showInputBox: async (settings) => input(settings),
       showInformationMessage: async (message) => calls.push(['information', message]),
       showErrorMessage: async (message) => errors.push(message),
     },
@@ -169,6 +172,7 @@ async function harness(t, repositories = [], options = {}) {
   };
   const context = {
     subscriptions: [],
+    extensionUri: Uri.file(path.resolve(__dirname, '..')),
     workspaceState: {
       get: (key) => state.get(key),
       update: async (key, value) => { state.set(key, value); },
@@ -177,17 +181,45 @@ async function harness(t, repositories = [], options = {}) {
   const { activate } = loadWithVscode(require.resolve('../dist/extension'), vscode);
   await activate(context);
   t.after(() => context.subscriptions.forEach((item) => item.dispose()));
+  let filters;
+  const resolveFilters = async () => {
+    const received = new EventEmitter();
+    const disposed = new EventEmitter();
+    const messages = [];
+    filters = {
+      messages,
+      webview: {
+        cspSource: 'vscode-webview:',
+        asWebviewUri: (uri) => Uri.from({ scheme: 'vscode-webview', path: uri.path }),
+        postMessage: async (message) => { messages.push(message); return true; },
+        onDidReceiveMessage: received.event,
+      },
+      onDidDispose: disposed.event,
+      dispose: () => disposed.fire(),
+      receive: async (message) => {
+        for (const listener of received.listeners) { await listener(message); }
+      },
+    };
+    webviewProviders.get('branchDiffy.filters').resolveWebviewView(filters);
+    await filters.receive({ type: 'ready' });
+    return filters;
+  };
+  if (options.resolveFilters !== false) {
+    await resolveFilters();
+  }
   if (options.refresh !== false) {
     await commands.get('branchDiffy.refresh')();
   }
   return {
-    view, api, opened, closed, commands, providers, calls, errors, state, contexts,
+    view, api, opened, closed, commands, providers, calls, errors, state, contexts, webviewProviders,
+    get filters() { return filters; },
+    resolveFilters,
+    editFilter: (filter, value) => filters.receive({ type: 'change', filter, value }),
     decorations: decorationProviders[0], explorerDecorations: decorationProviders[1], decorationProviders,
     sourceControls, statusBarItems,
     textDocuments, textChanged, textOpened, textClosed,
     marker: () => sourceControls.findLast((control) => !control.disposed),
     select: (fn) => { pick = fn; },
-    input: (fn) => { input = fn; },
     sections: () => view.provider.getChildren(),
     children: (item) => view.provider.getChildren(item),
     items: () => view.provider.getChildren().flatMap((item) => {
@@ -250,6 +282,47 @@ test('shows native-style status decorations scoped to the branch view', async (t
   assert.equal(h.decorations.provideFileDecoration(Uri.file(path.join(repo.root, 'modified.txt'))), undefined);
 });
 
+test('focuses inline filter fields from existing commands, including before the view is resolved', async (t) => {
+  const h = await harness(t, [], { resolveFilters: false, state: { filesToExclude: '*.{md,txt}' } });
+  await h.run('excludeFiles');
+  assert.equal(h.calls.at(-1)[0], 'branchDiffy.filters.focus');
+  await h.resolveFilters();
+  assert.deepEqual(h.filters.messages[0], { type: 'state', include: '', exclude: '*.{md,txt}', focus: 'exclude' });
+  assert.equal(h.filters.webview.options.enableScripts, true);
+  assert.deepEqual(h.filters.webview.options.localResourceRoots.map((uri) => uri.fsPath), [path.resolve(__dirname, '../media')]);
+  assert.match(h.filters.webview.html, /<label for="include">files to include<\/label>/);
+  assert.match(h.filters.webview.html, /<label for="exclude">files to exclude<\/label>/);
+  assert.match(h.filters.webview.html, /default-src 'none'/);
+  assert.match(h.filters.webview.html, /script-src 'nonce-[a-f0-9]+'/);
+  assert.ok(!h.filters.webview.html.includes('*.{md,txt}'), 'User-provided patterns are not interpolated into HTML');
+  for (const [command, filter] of [['includeFiles', 'include'], ['excludeFiles', 'exclude'], ['filterFiles', 'include']]) {
+    await h.run(command);
+    assert.deepEqual(h.filters.messages.at(-1), { type: 'focus', filter });
+  }
+});
+
+test('recreates filter inputs from current state and ignores malformed webview messages', async (t) => {
+  const h = await harness(t);
+  for (const message of [null, 'change', {}, { type: 'change', filter: 'other', value: '*.md' },
+    { type: 'change', filter: 'include', value: {} }]) {
+    await h.filters.receive(message);
+  }
+  assert.equal(h.filters.messages.length, 1);
+  assert.equal(h.state.get('filesToInclude'), undefined);
+  await h.editFilter('exclude', '*.md');
+  const old = h.filters;
+  old.dispose();
+  await h.run('clearFileFilters');
+  const count = old.messages.length;
+  await old.receive({ type: 'change', filter: 'include', value: '*.txt' });
+  assert.equal(h.state.get('filesToInclude'), '', 'Disposed inputs are ignored even before the view is recreated');
+  await h.resolveFilters();
+  assert.deepEqual(h.filters.messages[0], { type: 'state', include: '', exclude: '', focus: undefined });
+  await old.receive({ type: 'change', filter: 'include', value: '*.txt' });
+  assert.equal(old.messages.length, count);
+  assert.equal(h.state.get('filesToInclude'), '', 'Disposed inputs no longer edit filters');
+});
+
 test('filters both sections by glob without changing branch markers or Explorer decorations', async (t) => {
   const repo = fixture(t);
   repo.write('README.md', 'before\n');
@@ -268,24 +341,13 @@ test('filters both sections by glob without changing branch markers or Explorer 
   const marker = h.marker();
   const { Git } = require('../dist/git');
   const compare = t.mock.method(Git.prototype, 'compare');
-  h.select((choices) => {
-    assert.equal(choices[0].description, 'All files');
-    assert.equal(choices[1].description, 'None');
-    return choices.find((choice) => choice.filter === 'exclude');
-  });
-  h.input((settings) => {
-    assert.equal(settings.value, '');
-    assert.match(settings.title, /Files to exclude/);
-    assert.equal(settings.validateInput('*.md'), undefined);
-    assert.match(settings.validateInput('*.{md'), /Unmatched/);
-    return ' *.md ';
-  });
-  await h.run('filterFiles');
+  assert.deepEqual(h.filters.messages[0], { type: 'state', include: '', exclude: '', focus: undefined });
+  await h.editFilter('exclude', ' *.md ');
   assert.deepEqual(h.sections().map((section) => section.label), ['Committed changes (1)', 'Unstaged changes (1)']);
   assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts', 'src/local.ts']);
   assert.equal(h.view.badge.value, 2);
   assert.equal(h.view.badge.tooltip, '1 committed changes, 1 unstaged changes');
-  assert.equal(h.view.message, 'Files to exclude: *.md');
+  assert.equal(h.view.message, undefined, 'Patterns are shown in the text fields, not repeated above the tree');
   assert.equal(h.state.get('filesToExclude'), '*.md');
   assert.equal(h.contexts.get('branchDiffy.filesFiltered'), true);
   assert.equal(h.marker(), marker);
@@ -295,15 +357,13 @@ test('filters both sections by glob without changing branch markers or Explorer 
 
   await h.run('refresh');
   assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts', 'src/local.ts']);
-  h.input(() => '*.md');
-  await h.run('includeFiles');
+  await h.editFilter('include', '*.md');
   assert.equal(h.view.badge.value, 0, 'Exclusions override includes');
   assert.equal(h.sections().length, 1, 'An empty filtered unstaged section is hidden');
   assert.match(h.items()[0].label, /match the current filters/);
-  assert.match(h.view.message, /Files to include: \*\.md\nFiles to exclude: \*\.md/);
 
-  h.select((choices) => choices.find((choice) => choice.label === 'Clear file filters'));
-  await h.run('filterFiles');
+  await h.run('clearFileFilters');
+  assert.deepEqual(h.filters.messages.at(-1), { type: 'state', include: '', exclude: '', focus: undefined });
   assert.equal(h.view.badge.value, 6);
   assert.equal(h.view.message, undefined);
   assert.equal(h.contexts.get('branchDiffy.filesFiltered'), false);
@@ -312,7 +372,7 @@ test('filters both sections by glob without changing branch markers or Explorer 
   assert.deepEqual(h.errors, []);
 });
 
-test('restores workspace filters, preserves cancelled edits, and clears individual filters with empty input', async (t) => {
+test('restores workspace filters, rejects invalid edits inline, and clears individual filters with empty input', async (t) => {
   const repo = fixture(t);
   repo.write('base.txt', 'base\n'); repo.commit('base');
   repo.git('checkout', '-b', 'feature');
@@ -325,19 +385,20 @@ test('restores workspace filters, preserves cancelled edits, and clears individu
   });
   assert.deepEqual(h.items().map((item) => item.change.path), ['src/main.ts']);
   assert.equal(h.contexts.get('branchDiffy.filesFiltered'), true);
-  h.input((settings) => {
-    assert.equal(settings.value, '*.test.ts');
-    return undefined;
-  });
-  await h.run('excludeFiles');
+  assert.deepEqual(h.filters.messages[0], { type: 'state', include: '*.ts', exclude: '*.test.ts', focus: undefined });
+  await h.editFilter('exclude', '*.{md');
+  assert.match(h.filters.messages.at(-1).error, /Unmatched/);
+  assert.equal(h.filters.messages.at(-1).value, '*.{md');
   assert.equal(h.state.get('filesToExclude'), '*.test.ts');
   assert.equal(h.view.badge.value, 1);
-  await h.run('filterFiles'); // Cancel the picker too.
+  await h.editFilter('include', '[');
+  assert.match(h.filters.messages.at(-1).error, /Unmatched/);
+  assert.equal(h.state.get('filesToInclude'), '*.ts');
   assert.equal(h.view.badge.value, 1);
-  h.input(() => '');
-  await h.run('excludeFiles');
+  await h.editFilter('exclude', '');
+  assert.equal(h.filters.messages.at(-1).error, undefined);
   assert.equal(h.view.badge.value, 2);
-  assert.equal(h.view.message, 'Files to include: *.ts');
+  assert.equal(h.state.get('filesToExclude'), '');
   await h.run('clearFileFilters');
   assert.equal(h.view.badge.value, 3);
   assert.equal(h.view.message, undefined);
@@ -354,8 +415,7 @@ test('filters deleted and renamed committed paths without requiring working file
   repo.commit('feature');
   const h = await harness(t, [repository(repo)], { state: { filesToExclude: '*.md' } });
   assert.deepEqual(h.items().map((item) => [item.change.path, item.change.status]), [['new.txt', 'R']]);
-  h.input(() => '*.txt');
-  await h.run('excludeFiles');
+  await h.editFilter('exclude', '*.txt');
   assert.deepEqual(h.items().map((item) => [item.change.path, item.change.status]), [['deleted.md', 'D']]);
 });
 
@@ -381,8 +441,7 @@ test('uses the latest filters when a pending repository refresh finishes', async
   });
   const pending = h.run('refresh');
   await queried;
-  h.input(() => '*.md');
-  await h.run('excludeFiles');
+  await h.editFilter('exclude', '*.md');
   release();
   await pending;
   assert.deepEqual(h.items().map((item) => item.change.path), ['file.ts']);
@@ -398,14 +457,13 @@ test('keeps workspace filters when switching repositories and preserves the repo
   }
   const second = repository(two);
   const h = await harness(t, [repository(one), second], { state: { filesToExclude: '*.md' } });
-  assert.equal(h.view.message, `${path.basename(one.root)}\nFiles to exclude: *.md`);
+  assert.equal(h.view.message, path.basename(one.root));
   assert.deepEqual(h.children(h.sections()[1]).map((item) => item.change.path), ['file.ts']);
   h.select((choices) => choices.find((choice) => choice.repository === second));
   await h.run('selectRepository');
-  assert.equal(h.view.message, `${path.basename(two.root)}\nFiles to exclude: *.md`);
+  assert.equal(h.view.message, path.basename(two.root));
   assert.deepEqual(h.children(h.sections()[1]).map((item) => item.change.path), ['file.ts']);
-  h.input(() => '*');
-  await h.run('excludeFiles');
+  await h.editFilter('exclude', '*');
   assert.equal(h.view.badge.value, 0);
   assert.equal(h.items()[0].label, 'No files match the current filters.',
     'Hidden unstaged-only changes are distinguished from an unchanged repository');

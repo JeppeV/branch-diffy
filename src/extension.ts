@@ -2,6 +2,7 @@ import * as path from 'node:path';
 import * as vscode from 'vscode';
 import { BranchFileDecorations } from './decorations';
 import { createFileFilter, FileFilters } from './fileFilters';
+import { FileFiltersView } from './filterView';
 import { branchLabel, Change, Git, MissingReferenceError, UnstagedChange } from './git';
 import { GitApi, GitExtension, Repository } from './gitApi';
 import { BranchMarkers } from './markers';
@@ -72,6 +73,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
   private repository: Repository | undefined;
   private items: Item[] = [new MessageItem('Loading repositories…')];
   private readonly filters: FileFilters;
+  private readonly filterView: FileFiltersView;
   private matchesFile: (filePath: string) => boolean;
   private changes: { generation: number; root: vscode.Uri; committed: ChangeItem[]; unstaged: ChangeItem[]; emptyMessage: string } | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
@@ -90,6 +92,10 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       exclude: context.workspaceState.get<string>('filesToExclude') ?? '',
     };
     this.matchesFile = createFileFilter(this.filters);
+    this.filterView = new FileFiltersView(context.extensionUri, this.filters, async (filter, value) => {
+      this.filters[filter] = value;
+      await this.applyFilters();
+    });
     this.view = vscode.window.createTreeView('branchDiffy.files', { treeDataProvider: this, showCollapseAll: false });
     this.markers = new BranchMarkers(git, output, context.workspaceState.get<boolean>('markersEnabled') ?? true);
     this.explorerDecorations = new BranchFileDecorations(this.markers.enabled);
@@ -101,6 +107,8 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     this.updateFilterContext();
     this.disposables.push(
       this.view,
+      this.filterView,
+      vscode.window.registerWebviewViewProvider('branchDiffy.filters', this.filterView),
       this.markers,
       this.explorerDecorations,
       this.markersStatus,
@@ -120,9 +128,9 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
       vscode.commands.registerCommand('branchDiffy.refresh', () => this.refresh()),
       vscode.commands.registerCommand('branchDiffy.selectBranch', () => this.selectBranch()),
       vscode.commands.registerCommand('branchDiffy.selectRepository', () => this.selectRepository()),
-      vscode.commands.registerCommand('branchDiffy.filterFiles', () => this.filterFiles()),
-      vscode.commands.registerCommand('branchDiffy.includeFiles', () => this.editFilter('include')),
-      vscode.commands.registerCommand('branchDiffy.excludeFiles', () => this.editFilter('exclude')),
+      vscode.commands.registerCommand('branchDiffy.filterFiles', () => this.filterView.focus()),
+      vscode.commands.registerCommand('branchDiffy.includeFiles', () => this.filterView.focus('include')),
+      vscode.commands.registerCommand('branchDiffy.excludeFiles', () => this.filterView.focus('exclude')),
       vscode.commands.registerCommand('branchDiffy.clearFileFilters', () => this.clearFileFilters()),
       vscode.commands.registerCommand('branchDiffy.toggleMarkers', () => this.setMarkersEnabled(!this.markers.enabled)),
       vscode.commands.registerCommand('branchDiffy.enableMarkers', () => this.setMarkersEnabled(true)),
@@ -287,11 +295,7 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     if (!this.repository) {
       return;
     }
-    this.view.message = [
-      ...(this.api.repositories.length > 1 ? [path.basename(this.repository.rootUri.fsPath)] : []),
-      ...(this.filters.include ? [`Files to include: ${this.filters.include}`] : []),
-      ...(this.filters.exclude ? [`Files to exclude: ${this.filters.exclude}`] : []),
-    ].join('\n') || undefined;
+    this.view.message = this.api.repositories.length > 1 ? path.basename(this.repository.rootUri.fsPath) : undefined;
   }
 
   private renderChanges(): void {
@@ -316,45 +320,10 @@ class BranchDiffyView implements vscode.TreeDataProvider<Item>, vscode.Disposabl
     ]);
   }
 
-  private async filterFiles(): Promise<void> {
-    const selected = await vscode.window.showQuickPick([
-      { label: 'Files to include', description: this.filters.include || 'All files', filter: 'include' as const },
-      { label: 'Files to exclude', description: this.filters.exclude || 'None', filter: 'exclude' as const },
-      { label: 'Clear file filters', description: 'Show all changed files', filter: undefined },
-    ], { title: 'Branch Diffy: Filter Files', placeHolder: 'Choose a filter to edit' });
-    if (selected && !this.disposed) {
-      if (selected.filter) {
-        await this.editFilter(selected.filter);
-      } else {
-        await this.clearFileFilters();
-      }
-    }
-  }
-
-  private async editFilter(filter: keyof FileFilters): Promise<void> {
-    const value = await vscode.window.showInputBox({
-      title: `Branch Diffy: Files to ${filter}`,
-      value: this.filters[filter],
-      placeHolder: filter === 'include' ? 'e.g. *.ts, *.tsx or src/**' : 'e.g. *.md, **/generated/**',
-      prompt: 'Comma-separated glob patterns, like VS Code Search. Use ./ for the repository root. Leave empty to clear.',
-      validateInput: (input) => {
-        try {
-          createFileFilter({ ...this.filters, [filter]: input });
-          return undefined;
-        } catch (error) {
-          return error instanceof Error ? error.message : String(error);
-        }
-      },
-    });
-    if (value !== undefined && !this.disposed) {
-      this.filters[filter] = value.trim();
-      await this.applyFilters();
-    }
-  }
-
   private async clearFileFilters(): Promise<void> {
     this.filters.include = '';
     this.filters.exclude = '';
+    this.filterView.update();
     await this.applyFilters();
   }
 

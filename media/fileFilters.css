@@ -1,0 +1,49 @@
+body {
+  padding: 6px 12px 10px 20px;
+  color: var(--vscode-foreground);
+  font-family: var(--vscode-font-family);
+  font-size: var(--vscode-font-size);
+}
+
+.filter + .filter {
+  margin-top: 8px;
+}
+
+label {
+  display: block;
+  margin-bottom: 4px;
+  font-size: 11px;
+}
+
+input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 0;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  font: inherit;
+}
+
+input::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+}
+
+input:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+input[aria-invalid="true"] {
+  border-color: var(--vscode-inputValidation-errorBorder);
+}
+
+.error {
+  padding: 4px 6px;
+  border: 1px solid var(--vscode-inputValidation-errorBorder);
+  background: var(--vscode-inputValidation-errorBackground);
+  color: var(--vscode-inputValidation-errorForeground, var(--vscode-foreground));
+  overflow-wrap: anywhere;
+}

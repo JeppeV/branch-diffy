@@ -21,7 +21,7 @@ The view refreshes when Git reports repository changes, when it becomes visible,
 
 ### File filters
 
-Click the **Filter Files** (funnel) button in the view title, then choose **Files to include** or **Files to exclude** and enter glob patterns, like VS Code Search:
+Type glob patterns directly into the **files to include** and **files to exclude** text fields at the top of the Branch Diffy sidebar, like VS Code Search. The changed-file list updates as you type:
 
 - `*.md` excludes (or includes) Markdown files at any depth.
 - `*.ts, *.tsx` matches either extension; `*.{ts,tsx}` also works.
@@ -29,7 +29,7 @@ Click the **Filter Files** (funnel) button in the view title, then choose **File
 - `./src/**` matches only the selected repository's root `src` folder.
 - `*`, `**`, `?`, and character ranges such as `[a-z]` are supported. Patterns are case-sensitive; use `/` or `\` as path separators.
 
-An empty include filter includes everything; exclusions always win. Both sections and their counts are filtered using the displayed file path (the new path for renames), including deleted files. Active patterns appear above the list. Edit them through the funnel button or the view's **…** menu; empty an input to clear that filter, or use **Clear File Filters** to reset both.
+An empty include filter includes everything; exclusions always win. Both sections and their counts are filtered using the displayed file path (the new path for renames), including deleted files. Empty a text field to clear that filter, or use **Clear File Filters** in the File Filters header to reset both. Invalid patterns show an inline error and leave the last valid filter applied. The **Files to Include…** and **Files to Exclude…** commands focus the corresponding field.
 
 Filters are remembered for the workspace and apply to whichever repository you select. They only affect this view, not editor markers, Explorer decorations, Git ignore rules, or VS Code's Search settings.
 

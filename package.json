@@ -13,7 +13,7 @@
   "main": "./dist/extension.js",
   "extensionKind": ["workspace"],
   "extensionDependencies": ["vscode.git"],
-  "activationEvents": ["onStartupFinished", "onView:branchDiffy.files"],
+  "activationEvents": ["onStartupFinished", "onView:branchDiffy.files", "onView:branchDiffy.filters"],
   "capabilities": {
     "virtualWorkspaces": false,
     "untrustedWorkspaces": {
@@ -42,7 +42,8 @@
     },
     "views": {
       "branchDiffy": [
-        { "id": "branchDiffy.files", "name": "Changed Files", "contextualTitle": "Branch Diffy" }
+        { "id": "branchDiffy.filters", "name": "File Filters", "type": "webview", "contextualTitle": "Branch Diffy", "initialSize": 1 },
+        { "id": "branchDiffy.files", "name": "Changed Files", "contextualTitle": "Branch Diffy", "initialSize": 4 }
       ]
     },
     "menus": {
@@ -51,8 +52,7 @@
         { "command": "branchDiffy.selectRepository", "when": "view == branchDiffy.files && branchDiffy.repositoryCount > 1", "group": "navigation@2" },
         { "command": "branchDiffy.disableMarkers", "when": "view == branchDiffy.files && branchDiffy.markersEnabled", "group": "navigation@3" },
         { "command": "branchDiffy.enableMarkers", "when": "view == branchDiffy.files && !branchDiffy.markersEnabled", "group": "navigation@3" },
-        { "command": "branchDiffy.filterFiles", "when": "view == branchDiffy.files", "group": "navigation@4" },
-        { "command": "branchDiffy.clearFileFilters", "when": "view == branchDiffy.files && branchDiffy.filesFiltered", "group": "navigation@5" },
+        { "command": "branchDiffy.clearFileFilters", "when": "view == branchDiffy.filters && branchDiffy.filesFiltered", "group": "navigation@1" },
         { "command": "branchDiffy.refresh", "when": "view == branchDiffy.files", "group": "navigation@6" },
         { "command": "branchDiffy.includeFiles", "when": "view == branchDiffy.files", "group": "filters@1" },
         { "command": "branchDiffy.excludeFiles", "when": "view == branchDiffy.files", "group": "filters@2" }
