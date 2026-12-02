@@ -43,7 +43,7 @@
     "views": {
       "branchDiffy": [
         { "id": "branchDiffy.filters", "name": "File Filters", "type": "webview", "contextualTitle": "Branch Diffy", "initialSize": 1 },
-        { "id": "branchDiffy.files", "name": "Changed Files", "contextualTitle": "Branch Diffy", "initialSize": 4 }
+        { "id": "branchDiffy.files", "name": "Changed Files", "contextualTitle": "Branch Diffy", "initialSize": 1000 }
       ]
     },
     "menus": {

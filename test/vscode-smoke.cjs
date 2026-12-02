@@ -52,6 +52,18 @@ async function testFileFilters() {
     const files = titles.find(title => title.textContent.includes('Changed Files'));
     return !!filters && !!files && filters.getBoundingClientRect().top < files.getBoundingClientRect().top;
   })()`), true, 'The filter fields are above the native changed-file list');
+  const paneSizes = await workbench(`(() => {
+    const panes = [...document.querySelectorAll('.pane')];
+    const height = name => panes.find(pane => pane.querySelector('.pane-header')?.textContent.includes(name))
+      ?.querySelector('.pane-body')?.getBoundingClientRect().height;
+    return { filters: height('File Filters'), files: height('Changed Files') };
+  })()`);
+  assert.ok(Math.abs(paneSizes.filters - 120) <= 1, `Filters start at VS Code's minimum height: ${JSON.stringify(paneSizes)}`);
+  assert.ok(paneSizes.files > paneSizes.filters, `Changed Files receives the remaining height: ${JSON.stringify(paneSizes)}`);
+  assert.equal(await inputs(`['include', 'exclude'].every(id => {
+    const bounds = document.getElementById(id).getBoundingClientRect();
+    return bounds.top >= 0 && bounds.bottom <= innerHeight;
+  })`), true, 'Both filter fields fit without scrolling at the minimum pane height');
   await enterFilter('exclude', '*.txt');
   await waitFor(() => workbench(`
     [...document.querySelectorAll('.monaco-list-row')].some(row => row.textContent.includes('match the current filters'))
@@ -123,6 +135,12 @@ async function run() {
   }
   assert.equal(vscode.workspace.getConfiguration('branchDiffy').get('defaultBaseBranch'), 'main');
   assert.equal(vscode.workspace.fs.isWritableFileSystem('branch-diffy-snapshot'), false);
+
+  if (process.env.BRANCH_DIFFY_TEST_FILTERS_ONLY === '1') {
+    await testFileFilters();
+    console.log('Branch Diffy: VS Code filter-view smoke test passed.');
+    return;
+  }
 
   const base = process.env.BRANCH_DIFFY_TEST_BASE;
   const head = process.env.BRANCH_DIFFY_TEST_HEAD;

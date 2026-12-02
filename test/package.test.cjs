@@ -16,7 +16,7 @@ test('uses the Branch Diffy identity throughout the extension manifest', () => {
   ]);
   assert.deepEqual(manifest.contributes.views.branchDiffy, [
     { id: 'branchDiffy.filters', name: 'File Filters', type: 'webview', contextualTitle: 'Branch Diffy', initialSize: 1 },
-    { id: 'branchDiffy.files', name: 'Changed Files', contextualTitle: 'Branch Diffy', initialSize: 4 },
+    { id: 'branchDiffy.files', name: 'Changed Files', contextualTitle: 'Branch Diffy', initialSize: 1000 },
   ]);
   for (const command of manifest.contributes.commands) {
     assert.ok(command.command.startsWith('branchDiffy.'));
@@ -49,6 +49,13 @@ test('packages only runtime files, assets, and public release documentation', as
 
 test('pins API types to the minimum supported VS Code version', () => {
   assert.equal(manifest.devDependencies['@types/vscode'], manifest.engines.vscode.replace(/^\^/, ''));
+});
+
+test('defaults to minimum filter height and gives the remaining space to changed files', () => {
+  const [filters, files] = manifest.contributes.views.branchDiffy;
+  // VS Code treats zero as an unspecified weight, not a minimum-sized view.
+  assert.ok(filters.initialSize > 0);
+  assert.ok(files.initialSize >= filters.initialSize * 1000);
 });
 
 test('contributes top-of-sidebar filter inputs and a conditional clear button', () => {
